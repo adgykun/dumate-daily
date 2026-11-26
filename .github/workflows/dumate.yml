@@ -5,10 +5,9 @@ on:
     branches:
       - main
   schedule:
-    # GitHub cron 用 UTC；以下分别对应北京时间 08:13 / 20:13 / 00:13（一天三次机会）
+    # 每天只跑一次：UTC 00:13 = 北京 08:13。失败由工作流内部静默重试一次，
+    # 仍然失败才推送飞书，不再用一天三档的密集轮询。
     - cron: "13 0 * * *"
-    - cron: "13 12 * * *"
-    - cron: "13 16 * * *"
   workflow_dispatch:
 
 permissions:
@@ -106,7 +105,19 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python dumate_daily.py | tee dumate-report.jsonl
+          # 第一次尝试：加 --no-notify，失败时不推送，避免"失败一次就吵一次"
+          set +e
+          python dumate_daily.py --no-notify | tee dumate-report.jsonl
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "first attempt succeeded"
+            exit 0
+          fi
+          echo "::warning::第一次运行失败（rc=$rc），30 秒后重试一次"
+          sleep 30
+          # 第二次尝试：成功照旧静默（fail-only），失败才真正推送飞书
+          python dumate_daily.py | tee -a dumate-report.jsonl
 
       - name: Build JSON report
         if: always() && steps.credentials.outputs.available == 'true'
