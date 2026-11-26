@@ -101,6 +101,8 @@ jobs:
           DUMATE_WEBHOOK_URL: ${{ secrets.DUMATE_WEBHOOK_URL }}
           FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
           DUMATE_NOTIFY_POLICY: ${{ vars.DUMATE_NOTIFY_POLICY || 'fail-only' }}
+          DUMATE_LOTTERY: ${{ vars.DUMATE_LOTTERY || '1' }}
+          DUMATE_CONTACT: ${{ secrets.DUMATE_CONTACT }}
         shell: bash
         run: |
           set -o pipefail
