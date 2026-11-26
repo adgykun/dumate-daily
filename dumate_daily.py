@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import quote_plus
@@ -47,6 +48,14 @@ QUOTA_OVERVIEW_PATH = (
     "?timezone=Asia%2FShanghai&clientType=desktop&ignoreLoginBonus=true"
 )
 USER_INFO_PATH = "/api/dumate/user/info"
+
+# 「搭子成长计划 / 好运充能站」抽奖
+LOTTERY_STATUS_PATH = "/api/dumate/activity/growth-plan/draw/status"
+LOTTERY_DRAW_PATH = "/api/dumate/activity/growth-plan/draw"
+LOTTERY_CLAIM_PATH = "/api/dumate/activity/growth-plan/prize/claim"
+LOTTERY_ENV = "DUMATE_LOTTERY"
+LOTTERY_CONTACT_ENV = "DUMATE_CONTACT"
+LOTTERY_MAX_DRAWS = 50
 
 REQUEST_TIMEOUT = 20
 USER_AGENT = (
@@ -764,6 +773,161 @@ def check_account(
             close()
 
 
+def _account_secrets(account: Mapping[str, Any]) -> list[str]:
+    secrets = [
+        str(account.get("cookie_header", "")),
+        str(account.get("csrf", "")),
+    ]
+    cookies = account.get("cookies", [])
+    if isinstance(cookies, Iterable):
+        for item in cookies:
+            if isinstance(item, CookieValue):
+                secrets.extend([item.value, item.name + "=" + item.value])
+    return secrets
+
+
+def lottery_enabled(values: Optional[Mapping[str, str]] = None) -> bool:
+    v = os.environ if values is None else values
+    return str(v.get(LOTTERY_ENV, "1") or "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def run_lottery(
+    account: Mapping[str, Any],
+    *,
+    base_url: str,
+    session_factory: Callable[[], requests.Session] = make_session,
+    env: Optional[Mapping[str, str]] = None,
+) -> dict[str, Any]:
+    """把当前可用的抽奖次数全部抽掉。
+
+    积分类奖品（POINTS）由服务端直接入账，无需 claim；
+    实物/会员类奖品需要 contact（收货或联系方式）才会调用 claim 接口，
+    未配置 DUMATE_CONTACT 时标记为需人工领取，并让整轮触发一次通知。
+    """
+    values = os.environ if env is None else env
+    label = str(account.get("note", "account"))
+    out: dict[str, Any] = {
+        "account": label,
+        "provider": PROVIDER,
+        "ok": True,
+        "skipped": False,
+        "remaining_before": None,
+        "remaining_after": None,
+        "draws": [],
+        "errors": [],
+        "needs_action": False,
+    }
+    if not lottery_enabled(values):
+        out["skipped"] = True
+        out["message"] = "lottery disabled by %s" % LOTTERY_ENV
+        return out
+
+    contact = str(values.get(LOTTERY_CONTACT_ENV, "") or "").strip()
+    secrets = _account_secrets(account)
+    session = None
+    try:
+        session = session_factory()
+        payload, _ = _request_json(
+            session,
+            "GET",
+            base_url + LOTTERY_STATUS_PATH,
+            headers=_headers(account, base_url=base_url, post=False),
+            secrets=secrets,
+        )
+        # _request_json 已返回信封里的 result
+        result = payload if isinstance(payload, Mapping) else None
+        if not isinstance(result, dict):
+            raise APIError("BAD_RESPONSE", "draw status response has no result")
+        remaining = int(result.get("remaining_draws") or 0)
+        out["remaining_before"] = remaining
+        out["prizes_pool_size"] = len(result.get("prizes") or [])
+
+        attempts = 0
+        while remaining > 0 and attempts < LOTTERY_MAX_DRAWS:
+            attempts += 1
+            try:
+                payload, _ = _request_json(
+                    session,
+                    "POST",
+                    base_url + LOTTERY_DRAW_PATH,
+                    headers=_headers(account, base_url=base_url, post=True),
+                    secrets=secrets,
+                    json_body={
+                        "x-bce-request-id": str(uuid.uuid4()),
+                        "source": "web",
+                    },
+                )
+            except APIError as exc:
+                out["errors"].append("draw failed: %s" % exc)
+                out["ok"] = False
+                break
+            drawn = payload if isinstance(payload, Mapping) else None
+            if not isinstance(drawn, dict):
+                out["errors"].append("draw response has no result")
+                out["ok"] = False
+                break
+
+            prize_type = str(drawn.get("prize_type") or "").upper()
+            record_id = drawn.get("draw_record_id")
+            draw: dict[str, Any] = {
+                "prize_id": drawn.get("prize_id"),
+                "prize_name": drawn.get("prize_name"),
+                "prize_type": prize_type,
+                "prize_value": drawn.get("prize_value"),
+                "record_id": record_id,
+            }
+            if prize_type in ("", "POINTS"):
+                draw["claimed"] = True  # 积分由服务端直接入账
+            elif contact and record_id:
+                try:
+                    _request_json(
+                        session,
+                        "POST",
+                        base_url + LOTTERY_CLAIM_PATH,
+                        headers=_headers(account, base_url=base_url, post=True),
+                        secrets=secrets,
+                        json_body={"draw_record_id": record_id, "contact": contact},
+                    )
+                    draw["claimed"] = True
+                except APIError as exc:
+                    draw["claimed"] = False
+                    draw["claim_error"] = str(exc)
+                    out["needs_action"] = True
+            else:
+                draw["claimed"] = False
+                draw["claim_error"] = (
+                    "needs manual claim: set %s to auto-claim" % LOTTERY_CONTACT_ENV
+                )
+                out["needs_action"] = True
+
+            out["draws"].append(draw)
+            nxt = drawn.get("remaining_draws")
+            remaining = int(nxt) if nxt is not None else max(0, remaining - 1)
+
+        out["remaining_after"] = remaining
+        out["message"] = "drew %d time(s)" % len(out["draws"])
+    except APIError as exc:
+        out["ok"] = False
+        out["errors"].append(str(exc))
+        out["message"] = str(exc)
+    except Exception as exc:  # keep the account loop alive
+        out["ok"] = False
+        out["errors"].append("unexpected: %s" % exc)
+        out["message"] = "unexpected: %s" % exc
+    finally:
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
+    return out
+
+
 def run_accounts(
     accounts: Sequence[Mapping[str, Any]],
     *,
@@ -815,6 +979,30 @@ def _notification_text(summary: Mapping[str, Any]) -> str:
             "%s: %s%s"
             % (result.get("account"), result.get("result"), suffix)
         )
+
+    lottery = summary.get("lottery") or []
+    if lottery:
+        lines.append("")
+        lines.append("抽奖次数: %s" % (summary.get("lottery_draws") or 0))
+        for item in lottery:
+            if item.get("skipped"):
+                lines.append("%s: 抽奖已关闭" % item.get("account"))
+                continue
+            draws = item.get("draws") or []
+            if not draws:
+                reason = "; ".join(item.get("errors") or []) or "无可用次数"
+                lines.append("%s: 未抽奖（%s）" % (item.get("account"), reason))
+                continue
+            names = []
+            for d in draws:
+                tag = d.get("prize_name") or d.get("prize_id")
+                if not d.get("claimed", True):
+                    tag = "%s[待领取]" % tag
+                names.append(str(tag))
+            lines.append("%s: %s" % (item.get("account"), "、".join(names)))
+    if summary.get("needs_action"):
+        lines.append("")
+        lines.append("注意：有实物/会员奖品待领取，请到 DuMate 成长计划页面手动登记。")
     return "\n".join(lines)
 
 
@@ -985,7 +1173,11 @@ def maybe_notify(
     ):
         return
     policy = str(values.get(NOTIFY_POLICY_ENV, "always") or "always").lower()
-    if policy in ("fail-only", "fail_only", "failure") and not summary.get("failed"):
+    if (
+        policy in ("fail-only", "fail_only", "failure")
+        and not summary.get("failed")
+        and not summary.get("needs_action")
+    ):
         return
     failures = send_notifications(
         "DuMate Daily",
@@ -1066,7 +1258,41 @@ def main(
         session_factory=session_factory,
         output=output,
     )
+
+    # 领完登录奖励后，把「成长计划 / 好运充能站」的抽奖次数也抽掉
+    lottery: list[dict[str, Any]] = []
+    if mode == "claim":
+        for account in accounts:
+            try:
+                item = run_lottery(
+                    account,
+                    base_url=base_url,
+                    session_factory=session_factory,
+                    env=env,
+                )
+            except Exception as exc:  # never let lottery break the claim result
+                item = {
+                    "account": str(account.get("note", "account")),
+                    "provider": PROVIDER,
+                    "ok": False,
+                    "skipped": False,
+                    "draws": [],
+                    "errors": ["unexpected: %s" % exc],
+                    "needs_action": False,
+                }
+            lottery.append(item)
+            output(item)
+
     summary = build_summary(results)
+    if lottery:
+        summary["lottery"] = lottery
+        summary["lottery_draws"] = sum(len(item.get("draws") or []) for item in lottery)
+        summary["needs_action"] = any(
+            item.get("needs_action") for item in lottery
+        )
+        summary["lottery_failed"] = any(
+            not item.get("ok", True) for item in lottery
+        )
     output(summary)
     maybe_notify(
         summary,
