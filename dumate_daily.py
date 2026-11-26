@@ -240,11 +240,14 @@ def load_accounts(
     for index, part in enumerate(parts, 1):
         label = "account_%d" % index
         cookie_text = part
+        # 备注分隔符 "|" 只认出现在第一个 "=" 之前的那个：
+        # DuMate 的 bce-user-info 值本身就可能含 "|"，天真的 part.split("|", 1)
+        # 会把 Cookie 串从中间截断，导致后续报 "cookie is missing bce-sessionid"。
         if "|" in part:
-            possible_label, possible_cookie = part.split("|", 1)
-            if possible_cookie.strip():
-                label = _safe_label(possible_label, index)
-                cookie_text = possible_cookie.strip()
+            head, _, tail = part.partition("|")
+            if "=" not in head and tail.strip():
+                label = _safe_label(head, index)
+                cookie_text = tail.strip()
         try:
             cookies = parse_cookie(cookie_text)
         except ConfigError as exc:
