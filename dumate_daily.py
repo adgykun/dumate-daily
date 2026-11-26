@@ -787,12 +787,16 @@ def _account_secrets(account: Mapping[str, Any]) -> list[str]:
 
 
 def lottery_enabled(values: Optional[Mapping[str, str]] = None) -> bool:
+    """抽奖默认关闭，需显式 DUMATE_LOTTERY=1 开启（workflow 里已默认传 1）。
+
+    这样上游原有行为（只领登录奖励）不受影响，测试也不需要额外的假响应。
+    """
     v = os.environ if values is None else values
-    return str(v.get(LOTTERY_ENV, "1") or "1").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
+    return str(v.get(LOTTERY_ENV, "") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
     )
 
 
@@ -1176,6 +1180,7 @@ def maybe_notify(
     if (
         policy in ("fail-only", "fail_only", "failure")
         and not summary.get("failed")
+        and not summary.get("lottery_failed")
         and not summary.get("needs_action")
     ):
         return
@@ -1299,7 +1304,9 @@ def main(
         env=env,
         disabled=bool(args.no_notify),
     )
-    return 0 if summary["failed"] == 0 else 1
+    if summary["failed"] != 0 or summary.get("lottery_failed"):
+        return 1
+    return 0
 
 
 def _configure_utf8_stdio() -> None:
