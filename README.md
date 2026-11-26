@@ -491,3 +491,4 @@ DuMate-Daily/
 - **推送业务码校验**：`_post_notification()` 改为在 HTTP 2xx 之外再检查响应体业务码（飞书失败时同样返回 200）。成功码兼容 0 / 200 / 1000，避免误判 pushplus(200)、WxPusher(1000)。
 - **默认成功静默**：workflow 里 `DUMATE_NOTIFY_POLICY` 默认 `fail-only`，只有失败才推送；想恢复全量推就把它设成 `always`。
 - **一天三次定时**：cron 改为 UTC `13 0 * * *` / `13 12 * * *` / `13 16 * * *` = 北京 08:13 / 20:13 / 00:13，多给几次机会。
+- **修复 Cookie 解析 bug**：`bce-user-info` 的值本身可能包含 `|`，上游用 `part.split("|", 1)` 找「备注|Cookie」分隔符，会把 Cookie 串从中间截断，报 `cookie is missing bce-sessionid`。改为只认出现在第一个 `=` 之前的 `|`。
