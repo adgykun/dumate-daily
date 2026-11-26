@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
 
 <sub><strong>L0NE-6 · DUMATE SIGNAL</strong></sub>
 
@@ -254,7 +254,7 @@ python3 dumate_daily.py
 
 | 北京时间 | UTC cron | 说明 |
 | :---: | :---: | :--- |
-| 00:13 | `13 16 * * *` | 每天一次，避开整点高峰。 |
+| 08:13 | `13 0 * * *` | 每天一次；失败自动重试一次，仍失败才推送。 |
 
 > GitHub `schedule` 使用 UTC，且属于 best-effort，可能延迟或被跳过。需要精确时间时使用青龙或外部调度。
 
@@ -490,9 +490,9 @@ DuMate-Daily/
 - **新增飞书通道**：`send_notifications()` 里加了 `FEISHU_WEBHOOK`，发 `msg_type=post` 富文本（带标题），与其它渠道并存。
 - **推送业务码校验**：`_post_notification()` 改为在 HTTP 2xx 之外再检查响应体业务码（飞书失败时同样返回 200）。成功码兼容 0 / 200 / 1000，避免误判 pushplus(200)、WxPusher(1000)。
 - **默认成功静默**：workflow 里 `DUMATE_NOTIFY_POLICY` 默认 `fail-only`，只有失败才推送；想恢复全量推就把它设成 `always`。
-- **一天三次定时**：cron 改为 UTC `13 0 * * *` / `13 12 * * *` / `13 16 * * *` = 北京 08:13 / 20:13 / 00:13，多给几次机会。
+- **每天一次 + 失败重试一次**：cron 仅 UTC `13 0 * * *`（北京 08:13）。工作流内先用 `--no-notify` 跑一次（失败不推送），失败则 30 秒后重试一次；两次都失败才推飞书。
 - **修复 Cookie 解析 bug**：`bce-user-info` 的值本身可能包含 `|`，上游用 `part.split("|", 1)` 找「备注|Cookie」分隔符，会把 Cookie 串从中间截断，报 `cookie is missing bce-sessionid`。改为只认出现在第一个 `=` 之前的 `|`。
 - **新增抽奖（好运充能站）**：领完登录奖励后自动读 `/api/dumate/activity/growth-plan/draw/status`，把 `remaining_draws` 全部抽完，每轮结果并入汇总与通知。
   - 接口：`draw/status`（GET）、`growth-plan/draw`（POST，body `{x-bce-request-id, source}`）、`growth-plan/prize/claim`（POST，body `{draw_record_id, contact}`）。
   - **积分类（POINTS）奖品由服务端直接入账，无需 claim**；实物/会员类奖品需要 `DUMATE_CONTACT`（收货或联系方式）才会自动 claim，未配置时标记 `[待领取]` 并强制推送一次通知提醒手动登记。
-  - 开关：`DUMATE_LOTTERY=0` 可关闭抽奖；次数上限 `LOTTERY_MAX_DRAWS = 50` 防死循环。
+  - 开关：**默认关闭，需 `DUMATE_LOTTERY=1` 开启**（workflow 已默认传 1）；次数上限 `LOTTERY_MAX_DRAWS = 50` 防死循环。
