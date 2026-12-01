@@ -149,6 +149,22 @@ jobs:
           )
           PY
 
+      - name: Ping Healthchecks
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          # 通知 Healthchecks.io 本次运行已发生。
+          # 到点没收到 ping 就说明「该跑却没跑」，Healthchecks 会推飞书告警。
+          # 用 /fail 而不是 / 表示失败，这样 Healthchecks 侧能区分成功与失败。
+          if [ "${{ job.status }}" = "success" ]; then
+            URL="https://hc-ping.com/2bb2cade-fc78-44e6-b776-0a0872245d61"
+          else
+            URL="https://hc-ping.com/2bb2cade-fc78-44e6-b776-0a0872245d61/fail"
+          fi
+          echo "pinging $URL"
+          curl -fsS -m 20 --retry 3 --retry-delay 5 "$URL" || echo "ping failed (non-fatal)"
+
       - name: Record last run
         if: always() && steps.credentials.outputs.available == 'true'
         shell: bash
