@@ -59,6 +59,9 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # 需要写权限才能提交 last-run.json（只影响本 job，不放开 workflow 全局）
+    permissions:
+      contents: write
     env:
       TZ: Asia/Shanghai
       PYTHONUTF8: "1"
@@ -146,6 +149,93 @@ jobs:
           )
           PY
 
+      - name: Record last run
+        if: always() && steps.credentials.outputs.available == 'true'
+        shell: bash
+        env:
+          RUN_ID: ${{ github.run_id }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from datetime import datetime, timezone, timedelta
+
+          BJ = timezone(timedelta(hours=8))
+          now = datetime.now(timezone.utc)
+          rec = {
+              "last_run_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "last_run_bj": now.astimezone(BJ).strftime("%Y-%m-%d %H:%M:%S"),
+              "run_id": os.environ.get("RUN_ID", ""),
+              "event": os.environ.get("EVENT_NAME", ""),
+          }
+
+          raw, src = None, None
+          for fn in ("dumate-report.json", "dumate-report.jsonl"):
+              if not os.path.exists(fn):
+                  continue
+              text = open(fn, encoding="utf-8").read().strip()
+              if not text:
+                  continue
+              if fn.endswith(".jsonl"):
+                  lines = [l for l in text.splitlines() if l.strip()]
+                  if not lines:
+                      continue
+                  text = lines[-1]
+              try:
+                  raw = json.loads(text)
+                  src = fn
+                  break
+              except Exception as exc:
+                  rec["parse_error"] = str(exc)[:200]
+
+          if raw:
+              results = raw.get("results") or []
+              rec["source"] = src
+              rec["success"] = raw.get("success")
+              rec["failed"] = raw.get("failed")
+              rec["accounts"] = raw.get("accounts")
+              rec["already_claimed"] = raw.get("already_claimed")
+              rec["claimed_now"] = raw.get("claimed_now")
+              rec["credit"] = sum((r.get("credit") or 0) for r in results)
+              rec["total_times"] = results[0].get("total_times") if results else None
+              rec["quota_remaining"] = results[0].get("quota_remaining") if results else None
+              rec["result"] = results[0].get("result") if results else None
+              rec["lottery_draws"] = raw.get("lottery_draws")
+              rec["lottery_failed"] = raw.get("lottery_failed")
+              prizes = []
+              for lot in (raw.get("lottery") or []):
+                  for d in (lot.get("draws") or []):
+                      if d.get("prize_name"):
+                          prizes.append(d.get("prize_name"))
+              rec["lottery_prizes"] = prizes
+          else:
+              rec.setdefault("result", "NO_REPORT")
+              rec["note"] = "no claim report produced this run"
+
+          with open("last-run.json", "w", encoding="utf-8") as fh:
+              json.dump(rec, fh, ensure_ascii=False, indent=2)
+              fh.write("\n")
+          print(json.dumps(rec, ensure_ascii=False, indent=2))
+          PY
+
+      - name: Commit last-run.json
+        if: always() && steps.credentials.outputs.available == 'true'
+        shell: bash
+        run: |
+          if [ ! -f last-run.json ]; then
+            echo "no last-run.json, skip"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add last-run.json
+          if git diff --staged --quiet; then
+            echo "no change"
+            exit 0
+          fi
+          git commit -m "chore: record last run [skip ci]"
+          git push
+
       - name: Upload JSON report
         if: always() && steps.credentials.outputs.available == 'true'
         uses: actions/upload-artifact@v4
@@ -154,5 +244,6 @@ jobs:
           path: |
             dumate-report.json
             dumate-report.jsonl
+            last-run.json
           if-no-files-found: warn
           retention-days: 30
