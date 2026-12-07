@@ -1,7 +1,7 @@
 {
-  "last_run_utc": "2026-12-07T00:18:53Z",
-  "last_run_bj": "2026-12-07 08:18:53",
-  "run_id": "47721511576",
+  "last_run_utc": "2026-12-07T03:34:33Z",
+  "last_run_bj": "2026-12-07 11:34:33",
+  "run_id": "47743263040",
   "event": "schedule",
   "source": "dumate-report.json",
   "source_type": "list",
@@ -13,7 +13,7 @@
   "credit": 0,
   "result": "ALREADY_CLAIMED",
   "total_times": 7,
-  "quota_remaining": 7751.15,
+  "quota_remaining": 7277.76,
   "lottery_draws": 0,
   "lottery_failed": false,
   "lottery_prizes": []
