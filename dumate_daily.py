@@ -67,16 +67,92 @@ REQUEST_TIMEOUT = 20
 # 官方版本动态：https://cloud.baidu.com/doc/Dumate/s/cmmu7shvw
 DEFAULT_APP_VERSION = "1.0.103"
 APP_VERSION_ENV = "DUMATE_APP_VERSION"
+# 运行时生效的客户端版本：初始为锁定值或默认值，main() 会尝试用官方更新页
+# 解析出的最新版本覆盖它（见 resolve_app_version / _apply_app_version）。
 APP_VERSION = str(
     (os.environ.get(APP_VERSION_ENV, "") or "").strip() or DEFAULT_APP_VERSION
 )
-USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "DuMate/%s Chrome/150.0.7871.114 Electron/43.1.1 Safari/537.36" % APP_VERSION
-)
+
+
+def build_user_agent(version: str) -> str:
+    return (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "DuMate/%s Chrome/150.0.7871.114 Electron/43.1.1 Safari/537.36" % version
+    )
+
+
+USER_AGENT = build_user_agent(APP_VERSION)
 # 渠道号来自官方桌面客户端指纹，与 dumate-version 一起构成客户端标识。
 DUMATE_CHANNEL = "1064598n"
+
+# 官方「个人版更新动态」页：百度每次发新版都会在这里更新，是最新客户端
+# 版本号的权威来源。签到前抓它解析出最新版本，让 dumate-version 头自动
+# 跟随百度发版，避免每次升级都要人工改 DUMATE_APP_VERSION。
+# 设 DUMATE_APP_VERSION 可完全跳过抓取并锁定版本；抓取失败自动回退默认值。
+APP_CHANGELOG_URL_ENV = "DUMATE_APP_CHANGELOG_URL"
+DEFAULT_APP_CHANGELOG_URL = "https://cloud.baidu.com/doc/Dumate/s/cmmu7shvw"
+APP_AUTO_VERSION_ENV = "DUMATE_APP_AUTO_VERSION"
+
+
+def _version_tuple(text: str) -> tuple[int, int, int]:
+    """Parse 'x.y.z' into an int tuple; returns (0,0,0) when unparsable."""
+    match = re.match(r"^(\d+)\.(\d+)\.(\d+)$", str(text or "").strip())
+    if not match:
+        return (0, 0, 0)
+    return tuple(int(part) for part in match.groups())
+
+
+def parse_latest_app_version(html: str) -> Optional[str]:
+    """Return the newest v1.0.N version listed on the official changelog page."""
+    numbers = {
+        int(match)
+        for match in re.findall(r"v1\.0\.(\d+)", str(html or ""))
+    }
+    if not numbers:
+        return None
+    return "1.0.%d" % max(numbers)
+
+
+def resolve_app_version(env: Optional[Mapping[str, str]] = None) -> str:
+    """Decide the client version to send, auto-following the official changelog.
+
+    Priority:
+      1. DUMATE_APP_VERSION explicitly set  -> use it, skip network entirely.
+      2. otherwise fetch the official changelog and use its newest version.
+      3. any failure -> fall back to DEFAULT_APP_VERSION (never worse than before).
+    """
+    values = os.environ if env is None else env
+    pinned = str(values.get(APP_VERSION_ENV, "") or "").strip()
+    if pinned:
+        return pinned
+    if str(values.get(APP_AUTO_VERSION_ENV, "") or "").strip().lower() in ("0", "false", "no"):
+        return DEFAULT_APP_VERSION
+    url = str(values.get(APP_CHANGELOG_URL_ENV, "") or "").strip() or DEFAULT_APP_CHANGELOG_URL
+    try:
+        response = requests.get(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                "Accept": "text/html",
+            },
+            timeout=REQUEST_TIMEOUT,
+        )
+        if 200 <= response.status_code < 300:
+            latest = parse_latest_app_version(response.text)
+            if latest and _version_tuple(latest) > _version_tuple(DEFAULT_APP_VERSION):
+                return latest
+    except Exception:
+        pass
+    return DEFAULT_APP_VERSION
+
+
+def _apply_app_version(version: str) -> str:
+    """Make `version` the client version used by every subsequent request."""
+    global APP_VERSION, USER_AGENT
+    APP_VERSION = version
+    USER_AGENT = build_user_agent(version)
+    return APP_VERSION
 
 
 class ConfigError(ValueError):
@@ -304,7 +380,7 @@ def make_session() -> requests.Session:
         {
             "Accept": "application/json",
             "Accept-Language": "zh-CN",
-            "User-Agent": USER_AGENT,
+            "User-Agent": build_user_agent(APP_VERSION),
             "dumate-version": APP_VERSION,
             "X-Dumate-Client-Type": "desktop",
             "X-Dumate-Channel": DUMATE_CHANNEL,
@@ -456,11 +532,13 @@ def _request_json(
             )
         detail = message or "code=%s" % code
         if re.search(r"版本.*(更新|升级)|更新.*版本|升级", message):
-            # 服务端按客户端版本拒绝请求：重试无意义，需要更新版本号
+            # 服务端按客户端版本拒绝请求：版本本已自动跟随官方更新页，
+            # 仍被拒说明百度要求高于更新页所列版本，需手动锁定更高版本。
             raise APIError(
                 "VERSION_TOO_OLD",
                 _redact(
-                    "%s（当前客户端版本 %s；请更新 %s 环境变量）"
+                    "%s（当前客户端版本 %s，已自动跟随官方更新页；"
+                    "若仍被拒请手动设 %s 为更高版本）"
                     % (detail, APP_VERSION, APP_VERSION_ENV),
                     secrets,
                 ),
@@ -548,7 +626,7 @@ def _headers(
     headers = {
         "Accept": "application/json",
         "Accept-Language": "zh-CN",
-        "User-Agent": USER_AGENT,
+        "User-Agent": build_user_agent(APP_VERSION),
         # 服务端按这组头识别客户端并做版本校验；缺了 dumate-version 会被
         # 「您当前版本无法参加此活动，请更新成最新版本」直接拒绝。
         "dumate-version": APP_VERSION,
@@ -1272,6 +1350,8 @@ def main(
 ) -> int:
     args = build_parser().parse_args(argv)
     mode = "query" if args.query or args.action == "status" else "claim"
+    # 签到前跟随官方更新页对齐客户端版本（锁定版本或抓取失败时自动回退）。
+    _apply_app_version(resolve_app_version(env))
     try:
         accounts = load_accounts(env)
         base_url = resolve_base_url(env)
