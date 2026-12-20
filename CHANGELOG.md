@@ -4,6 +4,14 @@ All notable changes to DuMate Daily are documented in this file.
 
 ## [1.0.1] - 2026-12-20
 
+### Added
+
+- 客户端版本自动同步：每次运行先抓百度官方「个人版更新动态」页解析最新版本号，
+  让 `dumate-version` 头与 UA 自动跟随百度发版，无需再人工改版本号。
+  新增 `DUMATE_APP_CHANGELOG_URL`（自定义来源）与 `DUMATE_APP_AUTO_VERSION`
+  （关闭自动跟随）；`DUMATE_APP_VERSION` 仍可显式锁定版本（锁定后不发网络请求）。
+  抓取失败自动回退内置默认版本，绝不劣于修复前。
+
 ### Fixed
 
 - 补齐 DuMate 客户端指纹请求头：签到/活动接口按 `dumate-version` 请求头
