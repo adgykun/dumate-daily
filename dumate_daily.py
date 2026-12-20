@@ -58,10 +58,21 @@ LOTTERY_CONTACT_ENV = "DUMATE_CONTACT"
 LOTTERY_MAX_DRAWS = 50
 
 REQUEST_TIMEOUT = 20
+
+# DuMate 客户端版本会做强制校验：活动接口对旧版本直接返回
+# 「您当前版本无法参加此活动，请更新成最新版本」（2026-12-19 起，
+# v1.0.82 被拒；官方当日上线 v1.0.103）。客户端每次升级都可能再次
+# 触发，届时把 DUMATE_USER_AGENT_VERSION 改成新版本号即可，无需改代码。
+# 官方版本动态：https://cloud.baidu.com/doc/Dumate/s/cmmu7shvw
+DEFAULT_APP_VERSION = "1.0.103"
+USER_AGENT_VERSION_ENV = "DUMATE_USER_AGENT_VERSION"
+APP_VERSION = str(
+    (os.environ.get(USER_AGENT_VERSION_ENV, "") or "").strip() or DEFAULT_APP_VERSION
+)
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "DuMate/1.0.82 Chrome/130.0.0.0 Electron/33.0.0 Safari/537.36"
+    "DuMate/%s Chrome/130.0.0.0 Electron/33.0.0 Safari/537.36" % APP_VERSION
 )
 
 
@@ -437,6 +448,17 @@ def _request_json(
                 http_status=status_code,
             )
         detail = message or "code=%s" % code
+        if re.search(r"版本.*(更新|升级)|更新.*版本|升级", message):
+            # 服务端按客户端版本拒绝请求：重试无意义，需要更新版本号
+            raise APIError(
+                "VERSION_TOO_OLD",
+                _redact(
+                    "%s（当前伪装版本 DuMate/%s；请更新 %s 环境变量）"
+                    % (detail, APP_VERSION, USER_AGENT_VERSION_ENV),
+                    secrets,
+                ),
+                http_status=status_code,
+            )
         raise APIError(
             "BUSINESS_ERROR",
             _redact(detail, secrets),

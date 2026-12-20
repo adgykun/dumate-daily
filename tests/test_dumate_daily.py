@@ -342,6 +342,51 @@ class DuMateDailyTests(unittest.TestCase):
         self.assertNotIn("csrf-secret", rendered)
         self.assertIn("[REDACTED]", rendered)
 
+    def test_version_gate_message_is_version_too_old(self):
+        factory = SessionFactory(
+            [
+                [
+                    FakeResponse(
+                        {
+                            "code": 4001,
+                            "success": False,
+                            "message": "您当前版本无法参加此活动，请更新成最新版本",
+                        }
+                    )
+                ]
+            ]
+        )
+        result = dumate_daily.check_account(
+            account(),
+            base_url="https://example.test",
+            session_factory=factory,
+        )
+        self.assertEqual("VERSION_TOO_OLD", result["result"])
+        self.assertFalse(result["ok"])
+        self.assertIn("DUMATE_USER_AGENT_VERSION", result["message"])
+        self.assertNotIn("session-secret", result["message"])
+
+    def test_business_error_stays_business_error(self):
+        factory = SessionFactory(
+            [
+                [
+                    FakeResponse(
+                        {
+                            "code": 5001,
+                            "success": False,
+                            "message": "活动太火爆了",
+                        }
+                    )
+                ]
+            ]
+        )
+        result = dumate_daily.check_account(
+            account(),
+            base_url="https://example.test",
+            session_factory=factory,
+        )
+        self.assertEqual("BUSINESS_ERROR", result["result"])
+
     def test_multi_account_isolation_and_summary(self):
         accounts = dumate_daily.load_accounts(
             {
