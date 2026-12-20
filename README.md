@@ -112,7 +112,9 @@ GET /api/dumate/points/loginBonusInfo
 | `DUMATE_COOKIE` | 二选一 | 单账号 Cookie，仅在 `DUMATE_COOKIES` 为空时使用。 |
 | `DUMATE_COOKIE_FILE` | 二选一 | 本地忽略文件路径；未设置时尝试读取 `~/.dumate-cookies`。 |
 | `DUMATE_BASE_URL` | ⬜ | 仅用于自建测试或接口迁移，默认官方控制台。 |
-| `DUMATE_APP_VERSION` | ⬜ | 客户端版本号，同时写入 UA 的 `DuMate/x.y.z` 和 `dumate-version` 请求头，默认 `1.0.103`。服务端按版本拒绝活动接口（报 `VERSION_TOO_OLD`）时，把它改成客户端当前版本即可。 |
+| `DUMATE_APP_VERSION` | ⬜ | 锁定客户端版本号，同时写入 UA 的 `DuMate/x.y.z` 和 `dumate-version` 请求头。**默认不设置**：脚本每次运行会先抓百度官方「个人版更新动态」页，自动跟随最新版本（抓取失败回退内置默认 `1.0.103`）。仅在自动跟随仍被拒或想固定版本时设置。 |
+| `DUMATE_APP_CHANGELOG_URL` | ⬜ | 版本来源页，默认官方更新动态页。可指向自建镜像。 |
+| `DUMATE_APP_AUTO_VERSION` | ⬜ | 设为 `0`/`false`/`no` 可关闭自动跟随，只用内置默认版本（不发版本请求）。 |
 
 ### 必须包含的 Cookie
 
