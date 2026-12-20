@@ -364,6 +364,7 @@ class DuMateDailyTests(unittest.TestCase):
         self.assertEqual("VERSION_TOO_OLD", result["result"])
         self.assertFalse(result["ok"])
         self.assertIn("DUMATE_APP_VERSION", result["message"])
+        self.assertIn("自动跟随官方更新页", result["message"])
         self.assertNotIn("session-secret", result["message"])
 
     def test_business_error_stays_business_error(self):
@@ -411,6 +412,25 @@ class DuMateDailyTests(unittest.TestCase):
             self.assertEqual("desktop", headers["X-Dumate-Client-Type"])
             self.assertEqual(dumate_daily.DUMATE_CHANNEL, headers["X-Dumate-Channel"])
             self.assertIn("DuMate/" + dumate_daily.APP_VERSION, headers["User-Agent"])
+
+    def test_parse_latest_app_version_from_changelog_html(self):
+        html = (
+            '<h2 id="v1099">v1.0.99（2026-11-29 上线）</h2>'
+            '<h2 id="v10100">v1.0.100（2026-12-01 上线）</h2>'
+            '<h2 id="v10103">v1.0.103（2026-12-19 上线）</h2>'
+        )
+        self.assertEqual("1.0.103", dumate_daily.parse_latest_app_version(html))
+        self.assertIsNone(dumate_daily.parse_latest_app_version("<html>no versions</html>"))
+
+    def test_resolve_app_version_prefers_pinned_env_without_network(self):
+        version = dumate_daily.resolve_app_version({"DUMATE_APP_VERSION": "9.9.9"})
+        self.assertEqual("9.9.9", version)
+
+    def test_resolve_app_version_falls_back_when_changelog_unreachable(self):
+        version = dumate_daily.resolve_app_version(
+            {"DUMATE_APP_CHANGELOG_URL": "https://127.0.0.1:9/unreachable"}
+        )
+        self.assertEqual(dumate_daily.DEFAULT_APP_VERSION, version)
 
     def test_multi_account_isolation_and_summary(self):
         accounts = dumate_daily.load_accounts(
