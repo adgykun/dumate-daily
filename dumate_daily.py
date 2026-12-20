@@ -61,19 +61,22 @@ REQUEST_TIMEOUT = 20
 
 # DuMate 客户端版本会做强制校验：活动接口对旧版本直接返回
 # 「您当前版本无法参加此活动，请更新成最新版本」（2026-12-19 起，
-# v1.0.82 被拒；官方当日上线 v1.0.103）。客户端每次升级都可能再次
-# 触发，届时把 DUMATE_USER_AGENT_VERSION 改成新版本号即可，无需改代码。
+# v1.0.82 被拒）。服务端真正读取的是 dumate-version 请求头（不是 UA），
+# 客户端每次升级都可能再次触发，届时把 DUMATE_APP_VERSION 改成
+# 新版本号即可，无需改代码。
 # 官方版本动态：https://cloud.baidu.com/doc/Dumate/s/cmmu7shvw
 DEFAULT_APP_VERSION = "1.0.103"
-USER_AGENT_VERSION_ENV = "DUMATE_USER_AGENT_VERSION"
+APP_VERSION_ENV = "DUMATE_APP_VERSION"
 APP_VERSION = str(
-    (os.environ.get(USER_AGENT_VERSION_ENV, "") or "").strip() or DEFAULT_APP_VERSION
+    (os.environ.get(APP_VERSION_ENV, "") or "").strip() or DEFAULT_APP_VERSION
 )
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "DuMate/%s Chrome/130.0.0.0 Electron/33.0.0 Safari/537.36" % APP_VERSION
+    "DuMate/%s Chrome/150.0.7871.114 Electron/43.1.1 Safari/537.36" % APP_VERSION
 )
+# 渠道号来自官方桌面客户端指纹，与 dumate-version 一起构成客户端标识。
+DUMATE_CHANNEL = "1064598n"
 
 
 class ConfigError(ValueError):
@@ -300,7 +303,11 @@ def make_session() -> requests.Session:
     session.headers.update(
         {
             "Accept": "application/json",
+            "Accept-Language": "zh-CN",
             "User-Agent": USER_AGENT,
+            "dumate-version": APP_VERSION,
+            "X-Dumate-Client-Type": "desktop",
+            "X-Dumate-Channel": DUMATE_CHANNEL,
         }
     )
     return session
@@ -453,8 +460,8 @@ def _request_json(
             raise APIError(
                 "VERSION_TOO_OLD",
                 _redact(
-                    "%s（当前伪装版本 DuMate/%s；请更新 %s 环境变量）"
-                    % (detail, APP_VERSION, USER_AGENT_VERSION_ENV),
+                    "%s（当前客户端版本 %s；请更新 %s 环境变量）"
+                    % (detail, APP_VERSION, APP_VERSION_ENV),
                     secrets,
                 ),
                 http_status=status_code,
@@ -540,7 +547,13 @@ def _headers(
 ) -> dict[str, str]:
     headers = {
         "Accept": "application/json",
+        "Accept-Language": "zh-CN",
         "User-Agent": USER_AGENT,
+        # 服务端按这组头识别客户端并做版本校验；缺了 dumate-version 会被
+        # 「您当前版本无法参加此活动，请更新成最新版本」直接拒绝。
+        "dumate-version": APP_VERSION,
+        "X-Dumate-Client-Type": "desktop",
+        "X-Dumate-Channel": DUMATE_CHANNEL,
         "Referer": base_url + "/",
         "Cookie": str(account["cookie_header"]),
     }

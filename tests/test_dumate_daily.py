@@ -363,7 +363,7 @@ class DuMateDailyTests(unittest.TestCase):
         )
         self.assertEqual("VERSION_TOO_OLD", result["result"])
         self.assertFalse(result["ok"])
-        self.assertIn("DUMATE_USER_AGENT_VERSION", result["message"])
+        self.assertIn("DUMATE_APP_VERSION", result["message"])
         self.assertNotIn("session-secret", result["message"])
 
     def test_business_error_stays_business_error(self):
@@ -386,6 +386,31 @@ class DuMateDailyTests(unittest.TestCase):
             session_factory=factory,
         )
         self.assertEqual("BUSINESS_ERROR", result["result"])
+
+    def test_client_fingerprint_headers_are_sent(self):
+        factory = SessionFactory(
+            [
+                [
+                    bonus(True, 1000),
+                    quota(22260, 19954.9),
+                    bonus(True, 1000),
+                ]
+            ]
+        )
+        dumate_daily.check_account(
+            account(),
+            base_url="https://example.test",
+            session_factory=factory,
+        )
+        self.assertTrue(factory.sessions)
+        sent = factory.sessions[0].calls
+        self.assertTrue(sent)
+        for method, url, kwargs in sent:
+            headers = kwargs.get("headers") or {}
+            self.assertEqual(dumate_daily.APP_VERSION, headers["dumate-version"])
+            self.assertEqual("desktop", headers["X-Dumate-Client-Type"])
+            self.assertEqual(dumate_daily.DUMATE_CHANNEL, headers["X-Dumate-Channel"])
+            self.assertIn("DuMate/" + dumate_daily.APP_VERSION, headers["User-Agent"])
 
     def test_multi_account_isolation_and_summary(self):
         accounts = dumate_daily.load_accounts(

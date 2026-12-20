@@ -112,7 +112,7 @@ GET /api/dumate/points/loginBonusInfo
 | `DUMATE_COOKIE` | 二选一 | 单账号 Cookie，仅在 `DUMATE_COOKIES` 为空时使用。 |
 | `DUMATE_COOKIE_FILE` | 二选一 | 本地忽略文件路径；未设置时尝试读取 `~/.dumate-cookies`。 |
 | `DUMATE_BASE_URL` | ⬜ | 仅用于自建测试或接口迁移，默认官方控制台。 |
-| `DUMATE_USER_AGENT_VERSION` | ⬜ | 请求头里伪装的 DuMate 客户端版本号，默认 `1.0.103`。服务端按版本拒绝活动接口（报 `VERSION_TOO_OLD`）时，把它改成客户端当前版本即可。 |
+| `DUMATE_APP_VERSION` | ⬜ | 客户端版本号，同时写入 UA 的 `DuMate/x.y.z` 和 `dumate-version` 请求头，默认 `1.0.103`。服务端按版本拒绝活动接口（报 `VERSION_TOO_OLD`）时，把它改成客户端当前版本即可。 |
 
 ### 必须包含的 Cookie
 
@@ -317,7 +317,7 @@ python dumate_daily.py --no-notify     # 本次不推送
 | `RATE_LIMITED` | ❌ | HTTP 429 |
 | `REDIRECT` | ❌ | 非登录页的 3xx 跳转 |
 | `BUSINESS_ERROR` | ❌ | 服务端业务错误 |
-| `VERSION_TOO_OLD` | ❌ | 服务端按客户端版本拒绝（“请更新成最新版本”），需更新 `DUMATE_USER_AGENT_VERSION`，重试无效 |
+| `VERSION_TOO_OLD` | ❌ | 服务端按客户端版本拒绝（“请更新成最新版本”），需更新 `DUMATE_APP_VERSION`，重试无效 |
 | `HTTP_ERROR` | ❌ | 非 2xx HTTP 错误 |
 | `NETWORK_ERROR` | ❌ | 网络异常 |
 | `INVALID_JSON` | ❌ | 回包不是 JSON |
