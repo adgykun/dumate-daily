@@ -4,18 +4,23 @@ name: Heartbeat
 # GitHub 免费版 schedule 有 1~5 小时随机延迟，签到任务本身可能迟到，
 # 导致 Healthchecks 在预期时刻收不到 ping 而误报「停止响应」，随后任务
 # 又准时跑完触发「恢复」，一天反复刷屏。
-# 本 workflow 每 30 分钟向同一个 Healthchecks check 发一次轻量心跳
-# （只 ping、不签到），让心跳几乎不断；Healthchecks 只要收到 ping 就
-# 不会判「停止响应」。配合把 Healthchecks 超时窗口调长（建议 ≥60 分钟），
-# 可彻底消除误报。
+# 本 workflow 每 10 分钟向同一个 Healthchecks check 发一次轻量心跳
+# （只 ping、不签到）。三个仓库的心跳错开分钟数（本仓库 :05/:15/:25/
+# :35/:45/:55），合并后每 10 分钟必有一次 ping，让这个共享 check 几乎
+# 常绿，把误报窗口压到最小。
 # 注意：心跳与签到共用同一个 check UUID，签到成功/失败的 ping 仍照常发送，
 # 心跳只是「填充空窗」，不影响真实故障检测。
 
 on:
   schedule:
-    # 每 30 分钟一次（UTC 偶数整点与半点的 :05 / :35）
+    # 每 10 分钟一次（:05/:15/:25/:35/:45/:55，与 tiangong :07/:17...、
+    # chatglm :13/:23... 错开，合并覆盖每个 10 分钟窗口）
     - cron: "5 */1 * * *"
+    - cron: "15 */1 * * *"
+    - cron: "25 */1 * * *"
     - cron: "35 */1 * * *"
+    - cron: "45 */1 * * *"
+    - cron: "55 */1 * * *"
   workflow_dispatch:
 
 permissions: {}
