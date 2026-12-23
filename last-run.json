@@ -1,7 +1,7 @@
 {
-  "last_run_utc": "2026-12-23T06:11:20Z",
-  "last_run_bj": "2026-12-23 14:11:20",
-  "run_id": "51263079993",
+  "last_run_utc": "2026-12-23T11:33:10Z",
+  "last_run_bj": "2026-12-23 19:33:10",
+  "run_id": "51321601869",
   "event": "schedule",
   "source": "dumate-report.json",
   "source_type": "list",
