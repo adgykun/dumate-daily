@@ -5,12 +5,11 @@ on:
     branches:
       - main
   schedule:
-    # GitHub Actions 免费版的 schedule 有 1~5 小时随机延迟（实测 12-22
-    # 08:00 心跳超时告警、08:41 运行才开始），只排两档必然出现
-    # 「该跑的时刻没跑」→ Healthchecks 误报「停止响应」。
-    # 改为每 4 小时密集排 6 档覆盖全天：延迟是随机的，任意一档被
-    # 准时调度到即完成当天领取，心跳也不再出现长间断。
-    # 脚本幂等：重复跑只会返回 ALREADY_CLAIMED，不会重复领取或重复抽奖。
+    # GitHub Actions 免费版 schedule 有随机延迟/丢弃，每 4 小时排 6 档
+    # 覆盖全天：任意一档被调度到即完成当天领取。脚本幂等，重复跑只会
+    # 返回 ALREADY_CLAIMED，不会重复领取或重复抽奖。
+    # 告警不再依赖短周期心跳（会造成 Healthchecks 反复 DOWN/UP 误报），
+    # 改由 health_guard.py 按「北京时间当天是否成功领取」每日最多推一次飞书。
     #   UTC 00:18 / 04:18 / 08:18 / 12:18 / 16:18 / 20:18
     #   对应北京 08:18 / 12:18 / 16:18 / 20:18 / 00:18 / 04:18
     - cron: "18 0 * * *"
@@ -57,7 +56,7 @@ jobs:
         run: python -m compileall -q .
 
       - name: Ruff check
-        run: python -m ruff check dumate_daily.py dumate_login.py tests
+        run: python -m ruff check dumate_daily.py dumate_login.py health_guard.py tests
 
   claim:
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
@@ -113,13 +112,13 @@ jobs:
           DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
           DUMATE_WEBHOOK_URL: ${{ secrets.DUMATE_WEBHOOK_URL }}
           FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
-          DUMATE_NOTIFY_POLICY: ${{ vars.DUMATE_NOTIFY_POLICY || 'fail-only' }}
+          # 飞书统一由 health_guard.py 按日去重发送，脚本自身不再直接推送
+          DUMATE_NOTIFY: "0"
           DUMATE_LOTTERY: ${{ vars.DUMATE_LOTTERY || '1' }}
           DUMATE_CONTACT: ${{ secrets.DUMATE_CONTACT }}
         shell: bash
         run: |
           set -o pipefail
-          # 第一次尝试：加 --no-notify，失败时不推送，避免"失败一次就吵一次"
           set +e
           python dumate_daily.py --no-notify | tee dumate-report.jsonl
           rc=${PIPESTATUS[0]}
@@ -130,8 +129,7 @@ jobs:
           fi
           echo "::warning::第一次运行失败（rc=$rc），30 秒后重试一次"
           sleep 30
-          # 第二次尝试：成功照旧静默（fail-only），失败才真正推送飞书
-          python dumate_daily.py | tee -a dumate-report.jsonl
+          python dumate_daily.py --no-notify | tee -a dumate-report.jsonl
 
       - name: Build JSON report
         if: always() && steps.credentials.outputs.available == 'true'
@@ -153,33 +151,6 @@ jobs:
               encoding="utf-8",
           )
           PY
-
-      - name: Ping Healthchecks
-        if: always()
-        continue-on-error: true
-        shell: bash
-        run: |
-          # 通知 Healthchecks.io 本次运行已发生。
-          # 到点没收到 ping 就说明「该跑却没跑」，Healthchecks 会推飞书告警。
-          # 用 /fail 而不是 / 表示失败，这样 Healthchecks 侧能区分成功与失败。
-          if [ "${{ job.status }}" = "success" ]; then
-            URL="https://hc-ping.com/2bb2cade-fc78-44e6-b776-0a0872245d61"
-          else
-            URL="https://hc-ping.com/2bb2cade-fc78-44e6-b776-0a0872245d61/fail"
-          fi
-          echo "pinging $URL"
-          curl -fsS -m 20 --retry 3 --retry-delay 5 "$URL" || echo "ping failed (non-fatal)"
-
-      # 签到 cron 已生效，成功也 ping 一次 Healthchecks，立即填补心跳空窗。
-      # 新心跳 cron 首次调度要 12~24h 才生效，此兜底保证这期间 check 不断绿。
-      - name: Ping Healthchecks on success
-        if: success()
-        continue-on-error: true
-        shell: bash
-        run: |
-          URL="https://hc-ping.com/2bb2cade-fc78-44e6-b776-0a0872245d61"
-          echo "pinging success $URL"
-          curl -fsS -m 20 --retry 3 --retry-delay 5 "$URL" || echo "ping failed (non-fatal)"
 
       - name: Record last run
         if: always() && steps.credentials.outputs.available == 'true'
@@ -280,22 +251,29 @@ jobs:
           print(json.dumps(rec, ensure_ascii=False, indent=2))
           PY
 
-      - name: Commit last-run.json
+      # 只在「北京时间当天确实没领成功」时推一次飞书，同一天绝不重复弹。
+      # 成功运行完全静默；失败或整天漏跑也最多一条，状态写入 .guard-state.json。
+      - name: Daily health guard
+        if: always() && steps.credentials.outputs.available == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+        run: python health_guard.py
+
+      - name: Commit run state
         if: always() && steps.credentials.outputs.available == 'true'
         shell: bash
         run: |
-          if [ ! -f last-run.json ]; then
-            echo "no last-run.json, skip"
-            exit 0
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add last-run.json
+          if [ -f .guard-state.json ]; then git add .guard-state.json; fi
           if git diff --staged --quiet; then
             echo "no change"
             exit 0
           fi
-          git commit -m "chore: record last run [skip ci]"
+          git commit -m "chore: record run state [skip ci]"
           git push
 
       - name: Upload JSON report
@@ -307,5 +285,6 @@ jobs:
             dumate-report.json
             dumate-report.jsonl
             last-run.json
+            .guard-state.json
           if-no-files-found: warn
           retention-days: 30

@@ -2,6 +2,21 @@
 
 All notable changes to DuMate Daily are documented in this file.
 
+## [1.0.2] - 2026-12-26
+
+### Changed
+
+- 告警从短周期 Healthchecks 心跳改为日级业务结果判断：移除 `heartbeat.yml` 与
+  `dumate.yml` 中所有 `hc-ping.com` 请求（包括误报源 `/fail` 与重复 ping）。
+- 新增 `health_guard.py`：依据 `last-run.json` 判断「北京时间当天是否成功领取」，
+  成功静默，真实失败或漏领由 `FEISHU_WEBHOOK` 每日最多推一条，状态持久化在
+  `.guard-state.json`；脚本自身的直接推送在 workflow 中关闭，避免重复轰炸。
+
+### Fixed
+
+- 消除 GitHub Actions 免费版 schedule 延迟/丢弃导致的 Healthchecks
+  DOWN/UP 震荡与飞书反复误报（业务每日领取实际全部成功）。
+
 ## [1.0.1] - 2026-12-20
 
 ### Added

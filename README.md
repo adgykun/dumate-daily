@@ -253,13 +253,18 @@ python3 dumate_daily.py
 | `DINGTALK_SECRET` | ⬜ | 钉钉加签密钥。 |
 | `DUMATE_WEBHOOK_URL` | ⬜ | 自定义 JSON Webhook。 |
 
-### 内置定时
+### 内置定时与告警
 
-| 北京时间 | UTC cron | 说明 |
-| :---: | :---: | :--- |
-| 08:13 | `13 0 * * *` | 每天一次；失败自动重试一次，仍失败才推送。 |
+每 4 小时排一档（UTC `18 0,4,8,12,16,20 * * *`，对应北京 08:18 / 12:18 / 16:18 / 20:18 / 00:18 / 04:18）。
+单档失败会在 30 秒后重试一次；脚本幂等，重复运行只返回 `ALREADY_CLAIMED`。
 
-> GitHub `schedule` 使用 UTC，且属于 best-effort，可能延迟或被跳过。需要精确时间时使用青龙或外部调度。
+告警由 `health_guard.py` 按**业务结果**判断，而不是按心跳间隔：
+
+- 成功领取 → 完全静默，不发飞书；
+- 当天确实失败或整天漏领 → 最多推 **一条** 飞书（状态存 `.guard-state.json`，按北京时间自然日去重）；
+- 漏领告警在中午 12:00 后才触发，给上午档留足重试窗口；明确失败则立即告警。
+
+> GitHub `schedule` 使用 UTC，且属于 best-effort，可能延迟或被跳过。短周期心跳（如每 5 分钟 ping Healthchecks）在免费版上无法兑现，会造成 DOWN/UP 反复误报，因此本仓库不再使用 Healthchecks 心跳。需要精确时间时使用青龙或外部调度。
 
 ---
 
@@ -493,8 +498,8 @@ DuMate-Daily/
 
 - **新增飞书通道**：`send_notifications()` 里加了 `FEISHU_WEBHOOK`，发 `msg_type=post` 富文本（带标题），与其它渠道并存。
 - **推送业务码校验**：`_post_notification()` 改为在 HTTP 2xx 之外再检查响应体业务码（飞书失败时同样返回 200）。成功码兼容 0 / 200 / 1000，避免误判 pushplus(200)、WxPusher(1000)。
-- **默认成功静默**：workflow 里 `DUMATE_NOTIFY_POLICY` 默认 `fail-only`，只有失败才推送；想恢复全量推就把它设成 `always`。
-- **每天一次 + 失败重试一次**：cron 仅 UTC `13 0 * * *`（北京 08:13）。工作流内先用 `--no-notify` 跑一次（失败不推送），失败则 30 秒后重试一次；两次都失败才推飞书。
+- **默认成功静默 + 每日去重告警**：飞书统一由 `health_guard.py` 发送，成功不推送；当天真实失败或漏领最多推一条，彻底避免心跳误报反复弹窗。
+- **六档覆盖 + 失败重试一次**：cron 每 4 小时一档。工作流内先用 `--no-notify` 跑一次，失败则 30 秒后重试一次；结果写入 `last-run.json` 供健康守卫判断。
 - **修复 Cookie 解析 bug**：`bce-user-info` 的值本身可能包含 `|`，上游用 `part.split("|", 1)` 找「备注|Cookie」分隔符，会把 Cookie 串从中间截断，报 `cookie is missing bce-sessionid`。改为只认出现在第一个 `=` 之前的 `|`。
 - **新增抽奖（好运充能站）**：领完登录奖励后自动读 `/api/dumate/activity/growth-plan/draw/status`，把 `remaining_draws` 全部抽完，每轮结果并入汇总与通知。
   - 接口：`draw/status`（GET）、`growth-plan/draw`（POST，body `{x-bce-request-id, source}`）、`growth-plan/prize/claim`（POST，body `{draw_record_id, contact}`）。
