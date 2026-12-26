@@ -264,7 +264,7 @@ python3 dumate_daily.py
 - 当天确实失败或整天漏领 → 最多推 **一条** 飞书（状态存 `.guard-state.json`，按北京时间自然日去重）；
 - 漏领告警在中午 12:00 后才触发，给上午档留足重试窗口；明确失败则立即告警。
 
-> GitHub `schedule` 使用 UTC，且属于 best-effort，可能延迟或被跳过。短周期心跳（如每 5 分钟 ping Healthchecks）在免费版上无法兑现，会造成 DOWN/UP 反复误报，因此本仓库不再使用 Healthchecks 心跳。需要精确时间时使用青龙或外部调度。
+> GitHub `schedule` 使用 UTC，且属于 best-effort，可能延迟或被跳过。Healthchecks 侧配置为 Period 4 小时 + Grace 12 小时，故只在**成功领取后** ping 一次正常 URL（从不发 `/fail`、无高频心跳），配合日级守卫即可避免 DOWN/UP 反复误报。需要精确时间时使用青龙或外部调度。
 
 ---
 

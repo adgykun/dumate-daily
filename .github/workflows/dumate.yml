@@ -251,6 +251,16 @@ jobs:
           print(json.dumps(rec, ensure_ascii=False, indent=2))
           PY
 
+      # 保留 Healthchecks 正常心跳：该 check 配置为 Period 4 小时 + Grace 12 小时，
+      # 成功领取后 ping 一次即可长期保持绿；绝不发 /fail（会绕过 grace 立即误报），
+      # 也不再叠加高频 heartbeat。真实失败由下面的 health_guard.py 按日去重告警。
+      - name: Ping Healthchecks on success
+        if: ${{ success() && steps.credentials.outputs.available == 'true' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          curl -fsS -m 20 --retry 3 --retry-delay 5 "https://hc-ping.com/2bb2cade-fc78-44e6-b776-0a0872245d61" || echo "ping failed (non-fatal)"
+
       # 只在「北京时间当天确实没领成功」时推一次飞书，同一天绝不重复弹。
       # 成功运行完全静默；失败或整天漏跑也最多一条，状态写入 .guard-state.json。
       - name: Daily health guard
