@@ -57,6 +57,9 @@ class HealthGuardTests(unittest.TestCase):
         self.assertEqual(state["alert_date"], "2026-12-26")
 
     def test_main_writes_guard_state_without_duplicate_alerts(self):
+        # 固定「现在」为北京时间 2026-12-26 16:00；否则早上（<12 点）运行时，
+        # 未到告警阈值会静默，测试随真实时钟变成偶发失败。
+        fixed_now = datetime(2026, 12, 26, 16, 0, tzinfo=hg.BJ)
         with tempfile.TemporaryDirectory() as tmp:
             cwd = Path(tmp)
             (cwd / "last-run.json").write_text(
@@ -67,6 +70,7 @@ class HealthGuardTests(unittest.TestCase):
             try:
                 os.chdir(cwd)
                 with patch.dict("os.environ", {"FEISHU_WEBHOOK": "https://example.invalid/hook"}), \
+                     patch.object(hg, "now_bj", return_value=fixed_now), \
                      patch.object(hg, "send_feishu", return_value=True) as send:
                     self.assertEqual(hg.main([]), 0)
                     self.assertEqual(hg.main([]), 0)
