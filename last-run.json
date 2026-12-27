@@ -1,20 +1,22 @@
 {
-  "last_run_utc": "2026-12-27T15:28:04Z",
-  "last_run_bj": "2026-12-27 23:28:04",
-  "run_id": "52130103219",
-  "event": "schedule",
+  "last_run_utc": "2026-12-27T17:13:54Z",
+  "last_run_bj": "2026-12-28 01:13:54",
+  "run_id": "52143235971",
+  "event": "workflow_dispatch",
   "source": "dumate-report.json",
   "source_type": "list",
   "success": 1,
   "failed": 0,
   "accounts": 1,
-  "already_claimed": 1,
-  "claimed_now": 0,
-  "credit": 0,
-  "result": "ALREADY_CLAIMED",
-  "total_times": 27,
-  "quota_remaining": 1741.1100000000006,
-  "lottery_draws": 0,
+  "already_claimed": 0,
+  "claimed_now": 1,
+  "credit": 500,
+  "result": "CLAIMED",
+  "total_times": 28,
+  "quota_remaining": 2141.1100000000006,
+  "lottery_draws": 1,
   "lottery_failed": false,
-  "lottery_prizes": []
+  "lottery_prizes": [
+    "10积分"
+  ]
 }
