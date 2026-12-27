@@ -261,6 +261,34 @@ jobs:
         run: |
           curl -fsS -m 20 --retry 3 --retry-delay 5 "https://hc-ping.com/2bb2cade-fc78-44e6-b776-0a0872245d61" || echo "ping failed (non-fatal)"
 
+      # 服务端若通过 Set-Cookie 下发新的 bce-sessionid / bce-user-info，
+      # 脚本会写出完整凭据到 dumate_rotated.json，这里回写 Secret 实现滑动续期；
+      # 若服务端不下发，文件不存在，步骤直接跳过，不影响签到。
+      - name: Write back rotated cookie
+        if: always() && steps.credentials.outputs.available == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT_WRITE }}
+        run: |
+          if [ ! -f dumate_rotated.json ]; then
+            echo "no rotated cookie"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, subprocess
+          with open("dumate_rotated.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+          for key, body in data.items():
+              if not body:
+                  continue
+              r = subprocess.run(
+                  ["gh", "secret", "set", key, "--body", body],
+                  capture_output=True, text=True,
+              )
+              print(key, "rotated" if r.returncode == 0 else "write-back failed: " + r.stderr[:200])
+          PY
+          rm -f dumate_rotated.json
+
       # 只在「北京时间当天确实没领成功」时推一次飞书，同一天绝不重复弹。
       # 成功运行完全静默；失败或整天漏跑也最多一条，状态写入 .guard-state.json。
       - name: Daily health guard

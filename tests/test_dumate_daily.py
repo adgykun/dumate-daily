@@ -30,6 +30,7 @@ class FakeResponse:
         text=None,
         headers=None,
         json_error=None,
+        cookies=None,
     ):
         self.status_code = status_code
         self.payload = payload
@@ -40,6 +41,8 @@ class FakeResponse:
         )
         self.headers = headers or {"Content-Type": "application/json"}
         self.json_error = json_error
+        if cookies:
+            self.cookies = cookies
 
     def json(self):
         if self.json_error is not None:
@@ -190,6 +193,21 @@ class DuMateDailyTests(unittest.TestCase):
             post_headers["X-Requested-With"],
         )
         self.assertEqual("https://example.test", post_headers["Origin"])
+
+    def test_rotated_session_cookie_is_captured(self):
+        rotated = bonus(True, 13000)
+        rotated.cookies = {"bce-sessionid": "session-new"}
+        factory = SessionFactory([[rotated, quota(17970, 100)]])
+        result = dumate_daily.check_account(
+            account(),
+            mode="claim",
+            base_url="https://example.test",
+            session_factory=factory,
+        )
+        self.assertEqual("ALREADY_CLAIMED", result["result"])
+        self.assertTrue(result.get("cookie_rotated"))
+        self.assertIn("bce-sessionid=session-new", result["new_cookie"])
+        self.assertIn("bce-user-info=csrf-secret", result["new_cookie"])
 
     def test_already_claimed_skips_post(self):
         factory = SessionFactory(

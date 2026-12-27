@@ -412,6 +412,56 @@ def _looks_like_login_html(text: str) -> bool:
     )
 
 
+ROTATABLE_COOKIES = ("bce-sessionid", "bce-user-info")
+
+
+def _capture_set_cookie(session: requests.Session, response: Any) -> None:
+    """捕获服务端通过 Set-Cookie 下发的滑动续期 cookie（不打印明文）。"""
+    jar = getattr(response, "cookies", None)
+    if jar is None:
+        return
+    rotated = getattr(session, "_dumate_rotated", None)
+    if not isinstance(rotated, dict):
+        rotated = {}
+        setattr(session, "_dumate_rotated", rotated)
+    for name in ROTATABLE_COOKIES:
+        try:
+            value = jar.get(name)
+        except Exception:
+            value = None
+        if value:
+            rotated[name] = value
+
+
+def _rotated_cookie_header(
+    account: Mapping[str, Any],
+    rotated: Optional[Mapping[str, str]],
+) -> Optional[str]:
+    """把新下发的 cookie 值合并回原 cookie_header；无变化返回 None。"""
+    if not rotated:
+        return None
+    cookies = account.get("cookies", [])
+    parts: list[CookieValue] = []
+    changed = False
+    present: set[str] = set()
+    if isinstance(cookies, Iterable):
+        for item in cookies:
+            if not isinstance(item, CookieValue):
+                continue
+            value = rotated.get(item.name, item.value)
+            if value != item.value:
+                changed = True
+            present.add(item.name)
+            parts.append(CookieValue(name=item.name, value=value))
+    for name, value in rotated.items():
+        if name not in present and value:
+            parts.append(CookieValue(name=name, value=value))
+            changed = True
+    if not changed:
+        return None
+    return cookie_header(parts)
+
+
 def _request_json(
     session: requests.Session,
     method: str,
@@ -449,6 +499,7 @@ def _request_json(
         ) from exc
 
     status_code = int(getattr(response, "status_code", 0) or 0)
+    _capture_set_cookie(session, response)
     text = _response_text(response)
     if 300 <= status_code < 400:
         location = ""
@@ -733,10 +784,20 @@ def check_account(
     session_factory: Callable[[], requests.Session] = make_session,
 ) -> dict[str, Any]:
     """Process one account without leaking its credentials."""
+    session = None
+
+    def finish(result: dict[str, Any]) -> dict[str, Any]:
+        rotated = getattr(session, "_dumate_rotated", None) if session is not None else None
+        new_header = _rotated_cookie_header(account, rotated)
+        if new_header:
+            result["new_cookie"] = new_header
+            result["cookie_rotated"] = True
+        return result
+
     try:
         resolved_base_url = _normalize_base_url(base_url or resolve_base_url())
     except ConfigError as exc:
-        return _result(account, "CONFIG_ERROR", False, str(exc))
+        return finish(_result(account, "CONFIG_ERROR", False, str(exc)))
 
     secrets = [
         str(account.get("cookie_header", "")),
@@ -749,14 +810,13 @@ def check_account(
                 secrets.extend([item.value, item.name + "=" + item.value])
 
     if mode == "claim" and not str(account.get("csrf", "") or ""):
-        return _result(
+        return finish(_result(
             account,
             "CREDENTIAL_INCOMPLETE",
             False,
             "cookie is missing bce-user-info, required as the csrftoken",
-        )
+        ))
 
-    session = None
     try:
         session = session_factory()
         before, before_status = _read_bonus_info(
@@ -772,7 +832,7 @@ def check_account(
             secrets,
         )
         if before["has_issued"]:
-            return _result(
+            return finish(_result(
                 account,
                 "ALREADY_CLAIMED",
                 True,
@@ -783,9 +843,9 @@ def check_account(
                 after=before,
                 quota=quota,
                 quota_error=quota_error,
-            )
+            ))
         if mode == "query":
-            return _result(
+            return finish(_result(
                 account,
                 "AVAILABLE",
                 True,
@@ -795,7 +855,7 @@ def check_account(
                 after=before,
                 quota=quota,
                 quota_error=quota_error,
-            )
+            ))
 
         _, claim_status = _request_json(
             session,
@@ -823,7 +883,7 @@ def check_account(
         )
 
         if not after["has_issued"]:
-            return _result(
+            return finish(_result(
                 account,
                 "CLAIM_NOT_APPLIED",
                 False,
@@ -833,11 +893,11 @@ def check_account(
                 after=after,
                 quota=quota,
                 quota_error=quota_error,
-            )
+            ))
 
         delta = _number(after["bonus_points"]) - _number(before["bonus_points"])
         if delta is None or delta <= 0:
-            return _result(
+            return finish(_result(
                 account,
                 "CREDIT_UNCONFIRMED",
                 False,
@@ -847,10 +907,10 @@ def check_account(
                 after=after,
                 quota=quota,
                 quota_error=quota_error,
-            )
+            ))
         if isinstance(delta, float) and delta.is_integer():
             delta = int(delta)
-        return _result(
+        return finish(_result(
             account,
             "CLAIMED",
             True,
@@ -862,24 +922,24 @@ def check_account(
             credit=delta,
             quota=quota,
             quota_error=quota_error,
-        )
+        ))
     except APIError as exc:
-        return _result(
+        return finish(_result(
             account,
             exc.result,
             False,
             exc.message,
             http_status=exc.http_status,
-        )
+        ))
     except ConfigError as exc:
-        return _result(account, "CONFIG_ERROR", False, str(exc))
+        return finish(_result(account, "CONFIG_ERROR", False, str(exc)))
     except Exception as exc:
-        return _result(
+        return finish(_result(
             account,
             "UNEXPECTED_ERROR",
             False,
             "unexpected error: %s" % _redact(exc, secrets),
-        )
+        ))
     finally:
         close = getattr(session, "close", None)
         if callable(close):
@@ -1402,6 +1462,27 @@ def main(
                 }
             lottery.append(item)
             output(item)
+
+    # 若服务端下发了新的 bce-sessionid / bce-user-info，写出完整凭据供 workflow 回写 Secret。
+    if any(result.get("new_cookie") for result in results) and not args.only:
+        values = os.environ if env is None else env
+        multi = bool(str(values.get(COOKIES_ENV, "") or "").strip())
+        if multi:
+            lines = []
+            for account, result in zip(accounts, results):
+                header = result.get("new_cookie") or str(account.get("cookie_header", ""))
+                lines.append("%s|%s" % (account.get("note", "account"), header))
+            payload = {COOKIES_ENV: "\n".join(lines)}
+        else:
+            payload = {
+                COOKIE_ENV: str(
+                    results[0].get("new_cookie")
+                    or accounts[0].get("cookie_header", "")
+                )
+            }
+        with open("dumate_rotated.json", "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False)
+        print("[session] 已写入 dumate_rotated.json，供 workflow 回写 Secret")
 
     summary = build_summary(results)
     if lottery:
