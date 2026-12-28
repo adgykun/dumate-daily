@@ -1,0 +1,73 @@
+name: diag-points
+on:
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: Asia/Shanghai
+      PYTHONUTF8: "1"
+      DUMATE_COOKIE: ${{ secrets.DUMATE_COOKIE }}
+      DUMATE_COOKIES: ${{ secrets.DUMATE_COOKIES }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          python -m pip install -q playwright requests
+          python -m playwright install --with-deps chromium
+      - name: Probe points detail
+        run: |
+          python - <<'PY'
+          import os, re, json
+          from playwright.sync_api import sync_playwright
+          import dumate_daily as dd
+
+          acc = dd.load_accounts()[0]
+          pairs = []
+          for c in acc['cookies']:
+              pairs.append({'name': c['name'], 'value': c['value'], 'domain': '.bce.baidu.com', 'path': '/'})
+              pairs.append({'name': c['name'], 'value': c['value'], 'domain': 'console.bce.baidu.com', 'path': '/'})
+          captures = []
+          with sync_playwright() as pw:
+              b = pw.chromium.launch(headless=True, args=['--no-sandbox'])
+              ctx = b.new_context(user_agent=dd.build_user_agent(dd.APP_VERSION), locale='zh-CN')
+              ctx.add_cookies(pairs)
+              p = ctx.new_page()
+              def on_resp(r):
+                  u = r.url
+                  if '/api/dumate/' in u:
+                      try: body = r.text()[:1500]
+                      except Exception: body = ''
+                      captures.append((r.request.method, u, body))
+              p.on('response', on_resp)
+              p.goto('https://console.bce.baidu.com/', wait_until='domcontentloaded', timeout=45000)
+              p.wait_for_timeout(6000)
+              print('DIAGPTS: URL', p.url)
+              print('DIAGPTS: BODY', repr(p.evaluate('() => document.body.innerText')[:4000]))
+              # 找含「积分明细」「明细」「积分」的可点击元素
+              elems = p.locator('button, a, span, div').all()
+              hits = []
+              for el in elems[:400]:
+                  try:
+                      t = (el.inner_text() or '').strip().replace('\n', ' ')
+                      if t and len(t) < 30 and ('明细' in t or '积分' in t or '领取' in t):
+                          hits.append((el.evaluate('e=>e.tagName'), t, el.get_attribute('class') or ''))
+                  except Exception: pass
+              print('DIAGPTS: HITS', json.dumps(hits[:40], ensure_ascii=False))
+              # 点击「积分明细」
+              for kw in ['积分明细', '明细']:
+                  loc = p.get_by_text(kw, exact=True).first
+                  if loc.count():
+                      print('DIAGPTS: CLICK', kw)
+                      loc.click()
+                      p.wait_for_timeout(5000)
+                      print('DIAGPTS: AFTER CLICK BODY', repr(p.evaluate('() => document.body.innerText')[:4000]))
+                      break
+              ctx.close(); b.close()
+          for m, u, body in captures:
+              print('DIAGPTS: REQ', m, u, '|', body[:1000])
+          PY
