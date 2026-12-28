@@ -29,8 +29,9 @@ jobs:
           acc = dd.load_accounts()[0]
           pairs = []
           for c in acc['cookies']:
-              pairs.append({'name': c['name'], 'value': c['value'], 'domain': '.bce.baidu.com', 'path': '/'})
-              pairs.append({'name': c['name'], 'value': c['value'], 'domain': 'console.bce.baidu.com', 'path': '/'})
+              name, value = (c.name, c.value) if hasattr(c, 'name') else (c['name'], c['value'])
+              pairs.append({'name': name, 'value': value, 'domain': '.bce.baidu.com', 'path': '/'})
+              pairs.append({'name': name, 'value': value, 'domain': 'console.bce.baidu.com', 'path': '/'})
           captures = []
           with sync_playwright() as pw:
               b = pw.chromium.launch(headless=True, args=['--no-sandbox'])
