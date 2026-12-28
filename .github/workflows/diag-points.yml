@@ -16,59 +16,52 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: |
-          python -m pip install -q playwright requests
-          python -m playwright install --with-deps chromium
-      - name: Probe points detail
+      - run: python -m pip install -q requests
+      - name: Probe points APIs
         run: |
           python - <<'PY'
-          import os, re, json
-          from playwright.sync_api import sync_playwright
+          import os, re, json, requests
           import dumate_daily as dd
 
           acc = dd.load_accounts()[0]
-          pairs = []
-          for c in acc['cookies']:
-              name, value = (c.name, c.value) if hasattr(c, 'name') else (c['name'], c['value'])
-              pairs.append({'name': name, 'value': value, 'domain': '.bce.baidu.com', 'path': '/'})
-              pairs.append({'name': name, 'value': value, 'domain': 'console.bce.baidu.com', 'path': '/'})
-          captures = []
-          with sync_playwright() as pw:
-              b = pw.chromium.launch(headless=True, args=['--no-sandbox'])
-              ctx = b.new_context(user_agent=dd.build_user_agent(dd.APP_VERSION), locale='zh-CN')
-              ctx.add_cookies(pairs)
-              p = ctx.new_page()
-              def on_resp(r):
-                  u = r.url
-                  if '/api/dumate/' in u:
-                      try: body = r.text()[:1500]
-                      except Exception: body = ''
-                      captures.append((r.request.method, u, body))
-              p.on('response', on_resp)
-              p.goto('https://console.bce.baidu.com/', wait_until='domcontentloaded', timeout=45000)
-              p.wait_for_timeout(6000)
-              print('DIAGPTS: URL', p.url)
-              print('DIAGPTS: BODY', repr(p.evaluate('() => document.body.innerText')[:4000]))
-              # 找含「积分明细」「明细」「积分」的可点击元素
-              elems = p.locator('button, a, span, div').all()
-              hits = []
-              for el in elems[:400]:
+          base = 'https://console.bce.baidu.com'
+          h = dd._headers(acc, base_url=base, post=False)
+          s = requests.Session()
+
+          for path in [
+              '/api/dumate/points/loginBonusInfo',
+              '/api/dumate/points/quota_overview?timezone=Asia%2FShanghai&clientType=desktop&ignoreLoginBonus=true',
+              '/api/dumate/points/quota_overview?timezone=Asia%2FShanghai&clientType=desktop&ignoreLoginBonus=false',
+              '/api/dumate/user/info',
+          ]:
+              try:
+                  r = s.get(base + path, headers=h, timeout=20)
+                  print('DIAGPTS: API', path, r.status_code, r.text[:2500])
+              except Exception as e:
+                  print('DIAGPTS: APIERR', path, type(e).__name__, str(e)[:200])
+
+          try:
+              r = s.get(base + '/', headers={k:v for k,v in h.items() if k != 'Accept'}, timeout=20)
+              print('DIAGPTS: HOME', r.status_code, len(r.content), r.url)
+              html = r.text
+              print('DIAGPTS: HTML', html[:1000])
+              js_urls = set(re.findall(r'https?://[^"\'\s<>]+\.js(?:\?[^"\'\s<>]*)?', html))
+              js_urls |= set(re.findall(r'"(/[^"\'\s<>]+\.js(?:\?[^"\'\s<>]*)?)"', html))
+              print('DIAGPTS: JSURLS', list(js_urls)[:20])
+              for u in list(js_urls)[:12]:
+                  if u.startswith('/'): u = base + u
                   try:
-                      t = (el.inner_text() or '').strip().replace('\n', ' ')
-                      if t and len(t) < 30 and ('明细' in t or '积分' in t or '领取' in t):
-                          hits.append((el.evaluate('e=>e.tagName'), t, el.get_attribute('class') or ''))
-                  except Exception: pass
-              print('DIAGPTS: HITS', json.dumps(hits[:40], ensure_ascii=False))
-              # 点击「积分明细」
-              for kw in ['积分明细', '明细']:
-                  loc = p.get_by_text(kw, exact=True).first
-                  if loc.count():
-                      print('DIAGPTS: CLICK', kw)
-                      loc.click()
-                      p.wait_for_timeout(5000)
-                      print('DIAGPTS: AFTER CLICK BODY', repr(p.evaluate('() => document.body.innerText')[:4000]))
-                      break
-              ctx.close(); b.close()
-          for m, u, body in captures:
-              print('DIAGPTS: REQ', m, u, '|', body[:1000])
+                      jr = s.get(u, timeout=20)
+                      js = jr.text
+                      apis = set(re.findall(r'/api/dumate/[A-Za-z0-9_/\-]+', js))
+                      if apis:
+                          print('DIAGPTS: JSAPIS', u[:120], sorted(apis)[:60])
+                      for kw in ['积分明细', '当日有效', '次日', '过期', '100积分']:
+                          for m in re.finditer(re.escape(kw), js):
+                              print('DIAGPTS: JSTXT', u[:80], kw, js[max(0,m.start()-120):m.start()+180].replace('\n',' ')[:300])
+                              break
+                  except Exception as e:
+                      print('DIAGPTS: JSERR', u[:100], type(e).__name__)
+          except Exception as e:
+              print('DIAGPTS: HOMEERR', type(e).__name__, str(e)[:200])
           PY
