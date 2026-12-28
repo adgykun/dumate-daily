@@ -17,28 +17,34 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install -q requests
-      - name: Probe console HTML and JS for points detail API
+      - name: Query charge records
         run: |
           python - <<'PY'
-          import re, requests
+          import requests, time
           import dumate_daily as dd
           acc = dd.load_accounts()[0]
           base = 'https://console.bce.baidu.com'
           h = dd._headers(acc, base_url=base, post=False)
           s = requests.Session()
-          for path in ['/', '/dumate/', '/ai/', '/ai/dumate']:
+          now = int(time.time())
+          start = now - 3 * 86400
+          for q in [
+              '/api/dumate/points/records/charge?startAt=%d&endAt=%d' % (start, now + 3600),
+              '/api/dumate/points/records/charge?startAt=%d&endAt=%d&page=1&limit=20' % (start, now + 3600),
+          ]:
               try:
-                  r = s.get(base + path, headers=h, timeout=20, allow_redirects=False)
-                  print('DIAGPTS2: PAGE', path, r.status_code, 'loc=', r.headers.get('Location'), 'len=', len(r.text))
-                  txt = r.text
-                  urls = set(re.findall(r'https?://[^"\'\s<>]+', txt))
-                  for u in sorted(urls):
-                      if any(k in u.lower() for k in ['dumate', 'points', 'ai/']):
-                          print('DIAGPTS2: URL', u[:200])
-                  if 'dumate' in txt.lower():
-                      for m in re.finditer('dumate', txt, re.I):
-                          print('DIAGPTS2: CTX', txt[max(0,m.start()-160):m.start()+240].replace('\n',' ')[:400])
-                          break
+                  r = s.get(base + q, headers=h, timeout=20)
+                  print('DIAGPTS3:', q, r.status_code, r.text[:3000])
               except Exception as e:
-                  print('DIAGPTS2: ERR', path, type(e).__name__, str(e)[:100])
+                  print('DIAGPTS3: ERR', type(e).__name__, str(e)[:120])
+          # 也看 quota_overview 里 daily_login_grant 的完整字段
+          try:
+              r = s.get(base + dd.QUOTA_OVERVIEW_PATH, headers=h, timeout=20)
+              d = r.json().get('result', {})
+              inc = d.get('incremental', [])
+              for p in inc:
+                  if p.get('source') == 'daily_login_grant':
+                      print('DIAGPTS3: DAILY_PACK', p)
+          except Exception as e:
+              print('DIAGPTS3: QUOTA ERR', type(e).__name__, str(e)[:120])
           PY
