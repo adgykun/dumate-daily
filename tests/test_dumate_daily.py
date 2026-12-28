@@ -79,7 +79,10 @@ class SessionFactory:
         self.sessions = []
 
     def __call__(self):
-        session = FakeSession(self.responses.pop(0))
+        # check_account first calls GET /api/dumate/user/info to trigger the
+        # server-side daily_login_grant (+100); prepend a benign response so
+        # existing per-test response sequences stay intact.
+        session = FakeSession([api({"bceUserId": "test-user"})] + list(self.responses.pop(0)))
         self.sessions.append(session)
         return session
 
@@ -184,9 +187,17 @@ class DuMateDailyTests(unittest.TestCase):
         self.assertEqual(850, result["quota_remaining"])
         self.assertEqual(
             ["GET", "GET", "POST", "GET", "GET"],
-            [call[0] for call in factory.sessions[0].calls],
+            [
+                call[0]
+                for call in factory.sessions[0].calls
+                if not call[1].endswith(dumate_daily.USER_INFO_PATH)
+            ],
         )
-        post_headers = factory.sessions[0].calls[2][2]["headers"]
+        post_headers = next(
+            call[2]["headers"]
+            for call in factory.sessions[0].calls
+            if call[0] == "POST"
+        )
         self.assertEqual("csrf-secret", post_headers["csrftoken"])
         self.assertEqual(
             "XMLHttpRequest",
@@ -222,7 +233,11 @@ class DuMateDailyTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(
             ["GET", "GET"],
-            [call[0] for call in factory.sessions[0].calls],
+            [
+                call[0]
+                for call in factory.sessions[0].calls
+                if not call[1].endswith(dumate_daily.USER_INFO_PATH)
+            ],
         )
 
     def test_query_mode_does_not_claim(self):
@@ -239,7 +254,11 @@ class DuMateDailyTests(unittest.TestCase):
         self.assertFalse(result["claimed"])
         self.assertEqual(
             ["GET", "GET"],
-            [call[0] for call in factory.sessions[0].calls],
+            [
+                call[0]
+                for call in factory.sessions[0].calls
+                if not call[1].endswith(dumate_daily.USER_INFO_PATH)
+            ],
         )
 
     def test_post_success_without_points_delta_is_not_success(self):
@@ -534,6 +553,17 @@ class DuMateDailyTests(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertEqual(1, output[-1]["accounts"])
         self.assertEqual("second", output[0]["account"])
+
+    def test_user_info_called_first_to_trigger_daily_login_grant(self):
+        factory = SessionFactory([[bonus(True, 10, 1), quota(100, 20)]])
+        dumate_daily.check_account(
+            account(),
+            base_url="https://example.test",
+            session_factory=factory,
+        )
+        calls = factory.sessions[0].calls
+        self.assertEqual("GET", calls[0][0])
+        self.assertTrue(calls[0][1].endswith(dumate_daily.USER_INFO_PATH))
 
 
 if __name__ == "__main__":

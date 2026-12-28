@@ -703,6 +703,33 @@ def _headers(
     return headers
 
 
+def _touch_user_info(
+    session: requests.Session,
+    base_url: str,
+    account: Mapping[str, Any],
+    secrets: Sequence[str],
+) -> Optional[int]:
+    """Read user info to trigger the server-side daily_login_grant (+100).
+
+    The 100-point same-day package is lazily granted on the first
+    ``GET /api/dumate/user/info`` of the day (verified 2026-12-29); the
+    script previously never called this endpoint, so the package only
+    appeared when the desktop client / points page happened to be opened.
+    Failures are non-fatal: the main login-bonus claim still runs.
+    """
+    try:
+        _, status = _request_json(
+            session,
+            "GET",
+            base_url + USER_INFO_PATH,
+            headers=_headers(account, base_url=base_url, post=False),
+            secrets=secrets,
+        )
+        return status
+    except APIError as exc:
+        return exc.http_status
+
+
 def _read_bonus_info(
     session: requests.Session,
     base_url: str,
@@ -819,6 +846,12 @@ def check_account(
 
     try:
         session = session_factory()
+        _touch_user_info(
+            session,
+            resolved_base_url,
+            account,
+            secrets,
+        )
         before, before_status = _read_bonus_info(
             session,
             resolved_base_url,
