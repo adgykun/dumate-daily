@@ -1,0 +1,101 @@
+name: diag-points
+on:
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: Asia/Shanghai
+      PYTHONUTF8: "1"
+      DUMATE_COOKIE: ${{ secrets.DUMATE_COOKIE }}
+      DUMATE_COOKIES: ${{ secrets.DUMATE_COOKIES }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          python -m pip install -q playwright requests
+          python -m playwright install --with-deps chromium
+      - name: Probe browser + points detail endpoints
+        run: |
+          python - <<'PY'
+          import os, re, json, time, requests
+          from playwright.sync_api import sync_playwright
+          import dumate_daily as dd
+
+          acc = dd.load_accounts()[0]
+          base = 'https://console.bce.baidu.com'
+          print('DIAGPTS: cookie names:', [c.name for c in acc['cookies']])
+
+          # A) 候选接口探测（requests）
+          h = dd._headers(acc, base_url=base, post=False)
+          s = requests.Session()
+          cands = [
+              '/api/dumate/points/detail', '/api/dumate/points/records', '/api/dumate/points/list',
+              '/api/dumate/points/bill', '/api/dumate/points/pointDetail', '/api/dumate/points/detailList',
+              '/api/dumate/points/dailyGrant', '/api/dumate/points/accountDetail',
+              '/api/dumate/points/pointsDetail', '/api/dumate/points/consumeDetail',
+              '/api/dumate/points/expenseDetail', '/api/dumate/points/usageDetail',
+              '/api/dumate/points/quota_detail', '/api/dumate/points/quotaDetail',
+              '/api/dumate/points/point_detail', '/api/dumate/points/pointRecords',
+              '/api/dumate/points/pointList', '/api/dumate/points/point_log',
+              '/api/dumate/points/transactions', '/api/dumate/points/log',
+          ]
+          for p in cands:
+              try:
+                  r = s.get(base + p, headers=h, timeout=15)
+                  if r.status_code != 404:
+                      print('DIAGPTS: PROBE', p, r.status_code, r.text[:400])
+              except Exception as e:
+                  print('DIAGPTS: PROBEERR', p, type(e).__name__)
+          print('DIAGPTS: PROBE done')
+
+          # B) 浏览器：用 url 方式注入 cookie，避免 domain 失效
+          with sync_playwright() as pw:
+              b = pw.chromium.launch(headless=True, args=['--no-sandbox'])
+              ctx = b.new_context(user_agent=dd.build_user_agent(dd.APP_VERSION), locale='zh-CN')
+              for c in acc['cookies']:
+                  try:
+                      ctx.add_cookies([{'name': c.name, 'value': c.value, 'url': 'https://console.bce.baidu.com/', 'httpOnly': True, 'secure': True}])
+                  except Exception as e:
+                      print('DIAGPTS: ADDCOOKIEERR', c.name, type(e).__name__, str(e)[:80])
+              real = ctx.cookies('https://console.bce.baidu.com/')
+              print('DIAGPTS: browser cookie names:', [c['name'] for c in real])
+              p = ctx.new_page()
+              caps = []
+              def on_resp(r):
+                  if '/api/dumate/' in r.url:
+                      try: body = r.text()[:1500]
+                      except Exception: body = ''
+                      caps.append((r.request.method, r.url, body))
+              p.on('response', on_resp)
+              for url in ['https://console.bce.baidu.com/', 'https://console.bce.baidu.com/dumate/', 'https://console.bce.baidu.com/ai/']:
+                  try:
+                      p.goto(url, wait_until='domcontentloaded', timeout=30000)
+                      p.wait_for_timeout(4000)
+                      title = p.title()
+                      body = p.evaluate('() => (document.body && document.body.innerText || "").slice(0, 800)')
+                      print('DIAGPTS: PAGE', url, '->', p.url, '| title:', title, '| body:', repr(body[:400]))
+                      if 'login' not in p.url and '登录' not in body[:80]:
+                          break
+                  except Exception as e:
+                      print('DIAGPTS: PAGEERR', url, type(e).__name__, str(e)[:100])
+              # 找「积分明细」点击
+              try:
+                  for kw in ['积分明细', '明细']:
+                      loc = p.get_by_text(kw).first
+                      if loc.count():
+                          print('DIAGPTS: FOUND', kw)
+                          loc.click(timeout=5000)
+                          p.wait_for_timeout(4000)
+                          print('DIAGPTS: AFTERCLICK', repr(p.evaluate('() => (document.body && document.body.innerText || "").slice(0, 1500)')))
+                          break
+              except Exception as e:
+                  print('DIAGPTS: CLICKERR', type(e).__name__, str(e)[:120])
+              for m, u, body in caps:
+                  print('DIAGPTS: REQ', m, u, '|', body[:800])
+              ctx.close(); b.close()
+          PY
