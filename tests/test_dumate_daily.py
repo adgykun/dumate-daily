@@ -118,6 +118,9 @@ def account():
 
 
 class DuMateDailyTests(unittest.TestCase):
+    def tearDown(self):
+        dumate_daily._apply_app_version(dumate_daily.DEFAULT_APP_VERSION)
+
     def test_parse_cookie_and_csrf(self):
         cookies = dumate_daily.parse_cookie(COOKIE)
         names = {item.name: item.value for item in cookies}
@@ -390,6 +393,7 @@ class DuMateDailyTests(unittest.TestCase):
                             "message": "您当前版本无法参加此活动，请更新成最新版本",
                         }
                     )
+                    for _ in range(dumate_daily.MAX_VERSION_BUMPS + 1)
                 ]
             ]
         )
@@ -403,6 +407,35 @@ class DuMateDailyTests(unittest.TestCase):
         self.assertIn("DUMATE_APP_VERSION", result["message"])
         self.assertIn("自动跟随官方更新页", result["message"])
         self.assertNotIn("session-secret", result["message"])
+
+    def test_version_gate_auto_bumps_until_accepted(self):
+        factory = SessionFactory(
+            [
+                [
+                    FakeResponse(
+                        {
+                            "code": 4001,
+                            "success": False,
+                            "message": "您当前版本无法参加此活动，请更新成最新版本",
+                        }
+                    ),
+                    bonus(True, 100),
+                ]
+            ]
+        )
+        result = dumate_daily.check_account(
+            account(),
+            base_url="https://example.test",
+            session_factory=factory,
+        )
+        self.assertTrue(result["ok"])
+        versions = [
+            call[2]["headers"]["dumate-version"]
+            for call in factory.sessions[0].calls
+        ]
+        self.assertIn(dumate_daily.DEFAULT_APP_VERSION, versions)
+        self.assertIn("1.0.104", versions)
+        self.assertEqual("1.0.104", dumate_daily.APP_VERSION)
 
     def test_business_error_stays_business_error(self):
         factory = SessionFactory(

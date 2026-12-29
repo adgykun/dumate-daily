@@ -93,6 +93,8 @@ DUMATE_CHANNEL = "1064598n"
 APP_CHANGELOG_URL_ENV = "DUMATE_APP_CHANGELOG_URL"
 DEFAULT_APP_CHANGELOG_URL = "https://cloud.baidu.com/doc/Dumate/s/cmmu7shvw"
 APP_AUTO_VERSION_ENV = "DUMATE_APP_AUTO_VERSION"
+# 服务端版本门槛偶尔领先官方更新页；遇到 VERSION_TOO_OLD 时自动向上探测 N 个小版本
+MAX_VERSION_BUMPS = 6
 
 
 def _version_tuple(text: str) -> tuple[int, int, int]:
@@ -470,6 +472,7 @@ def _request_json(
     headers: Mapping[str, str],
     secrets: Sequence[str],
     json_body: Optional[Mapping[str, Any]] = None,
+    _bumped: int = 0,
 ) -> tuple[Any, int]:
     try:
         if method == "GET":
@@ -583,14 +586,30 @@ def _request_json(
             )
         detail = message or "code=%s" % code
         if re.search(r"版本.*(更新|升级)|更新.*版本|升级", message):
-            # 服务端按客户端版本拒绝请求：版本本已自动跟随官方更新页，
-            # 仍被拒说明百度要求高于更新页所列版本，需手动锁定更高版本。
+            # 服务端按 dumate-version 拒绝：官方更新页可能滞后于实际发版，
+            # 自动把小版本号往上递增重试，探测到服务端门槛后沿用该版本。
+            major, minor, patch = _version_tuple(APP_VERSION)
+            if patch > 0 and _bumped < MAX_VERSION_BUMPS:
+                next_version = "%d.%d.%d" % (major, minor, patch + 1)
+                _apply_app_version(next_version)
+                retry_headers = dict(headers)
+                retry_headers["dumate-version"] = next_version
+                retry_headers["User-Agent"] = USER_AGENT
+                return _request_json(
+                    session,
+                    method,
+                    url,
+                    headers=retry_headers,
+                    secrets=secrets,
+                    json_body=json_body,
+                    _bumped=_bumped + 1,
+                )
             raise APIError(
                 "VERSION_TOO_OLD",
                 _redact(
-                    "%s（当前客户端版本 %s，已自动跟随官方更新页；"
+                    "%s（当前客户端版本 %s，已自动跟随官方更新页并向上探测 %d 个版本；"
                     "若仍被拒请手动设 %s 为更高版本）"
-                    % (detail, APP_VERSION, APP_VERSION_ENV),
+                    % (detail, APP_VERSION, _bumped, APP_VERSION_ENV),
                     secrets,
                 ),
                 http_status=status_code,
