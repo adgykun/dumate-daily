@@ -116,6 +116,8 @@ jobs:
           DUMATE_NOTIFY: "0"
           DUMATE_LOTTERY: ${{ vars.DUMATE_LOTTERY || '1' }}
           DUMATE_CONTACT: ${{ secrets.DUMATE_CONTACT }}
+          # 服务端版本门槛偶尔领先官方更新页；留空则自动跟随更新页，滞后时在仓库 Variables 里手动锁更高版本
+          DUMATE_APP_VERSION: ${{ vars.DUMATE_APP_VERSION || '' }}
         shell: bash
         run: |
           set -o pipefail
