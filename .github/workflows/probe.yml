@@ -1,0 +1,27 @@
+name: Probe Checkin
+
+# 手动排障用：按「域 × 桌面头形状 × 版本」矩阵探测 DuMate 签到门禁，成功即停。
+# 只读优先，仅在 GET loginBonusInfo 通过且 hasIssued=false 时提交一次 POST。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: Asia/Shanghai
+      PYTHONUTF8: "1"
+      DUMATE_COOKIE: ${{ secrets.DUMATE_COOKIE }}
+      DUMATE_COOKIES: ${{ secrets.DUMATE_COOKIES }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Run probe
+        run: python scripts/probe_checkin.py
