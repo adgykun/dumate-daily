@@ -65,7 +65,7 @@ REQUEST_TIMEOUT = 20
 # 客户端每次升级都可能再次触发，届时把 DUMATE_APP_VERSION 改成
 # 新版本号即可，无需改代码。
 # 官方版本动态：https://cloud.baidu.com/doc/Dumate/s/cmmu7shvw
-DEFAULT_APP_VERSION = "1.0.103"
+DEFAULT_APP_VERSION = "1.0.105"
 APP_VERSION_ENV = "DUMATE_APP_VERSION"
 # 运行时生效的客户端版本：初始为锁定值或默认值，main() 会尝试用官方更新页
 # 解析出的最新版本覆盖它（见 resolve_app_version / _apply_app_version）。
@@ -687,6 +687,33 @@ def parse_quota(payload: Any) -> dict[str, Any]:
     }
 
 
+def _device_id(account: Mapping[str, Any]) -> str:
+    """按账号稳定派生桌面端设备 ID（签到写接口要求 X-Dumate-Device-Id）。
+
+    社区 2026-12-26 实测：签到写接口按「成套桌面客户端形状」判定，缺设备 ID
+    会直接返回 code=410105「您当前版本无法参加此活动，请更新成最新版本」。
+    设备 ID 由会话 Cookie 派生，同一账号每次运行保持一致，无需抓真机请求头。
+    """
+    sid = ""
+    for item in account.get("cookies") or []:
+        if getattr(item, "name", "") == "bce-sessionid":
+            sid = str(getattr(item, "value", ""))
+            break
+    if not sid:
+        for item in account.get("cookies") or []:
+            if getattr(item, "name", "") == "BDUSS":
+                sid = str(getattr(item, "value", ""))
+                break
+    account_id = "dumate_" + hashlib.sha256(sid.encode()).hexdigest()[:16]
+    digest = hashlib.sha256(("magpie-dumate:device:" + account_id).encode()).digest()[:16]
+    buf = bytearray(digest)
+    buf[6] = (buf[6] & 0x0F) | 0x40
+    buf[8] = (buf[8] & 0x3F) | 0x80
+    h = bytes(buf).hex()
+    guid = "%s-%s-%s-%s-%s" % (h[:8], h[8:12], h[12:16], h[16:20], h[20:])
+    return "1|windows." + hmac.new(guid.encode(), b"qianfan", hashlib.sha256).hexdigest()
+
+
 def _headers(
     account: Mapping[str, Any],
     *,
@@ -701,6 +728,7 @@ def _headers(
         # 「您当前版本无法参加此活动，请更新成最新版本」直接拒绝。
         "dumate-version": APP_VERSION,
         "X-Dumate-Client-Type": "desktop",
+        "X-Dumate-Device-Id": _device_id(account),
         "X-Dumate-Channel": DUMATE_CHANNEL,
         "Referer": base_url + "/",
         "Cookie": str(account["cookie_header"]),
@@ -854,6 +882,10 @@ def check_account(
         for item in cookies:
             if isinstance(item, CookieValue):
                 secrets.extend([item.value, item.name + "=" + item.value])
+
+    names = sorted({str(item.name) for item in cookies if isinstance(item, CookieValue)})
+    if names:
+        print("cookie_names=" + ",".join(names), flush=True)
 
     if mode == "claim" and not str(account.get("csrf", "") or ""):
         return finish(_result(

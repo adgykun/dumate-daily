@@ -433,9 +433,19 @@ class DuMateDailyTests(unittest.TestCase):
             call[2]["headers"]["dumate-version"]
             for call in factory.sessions[0].calls
         ]
+        major, minor, patch = dumate_daily._version_tuple(dumate_daily.DEFAULT_APP_VERSION)
+        next_version = "%d.%d.%d" % (major, minor, patch + 1)
         self.assertIn(dumate_daily.DEFAULT_APP_VERSION, versions)
-        self.assertIn("1.0.104", versions)
-        self.assertEqual("1.0.104", dumate_daily.APP_VERSION)
+        self.assertIn(next_version, versions)
+        self.assertEqual(next_version, dumate_daily.APP_VERSION)
+
+    def test_headers_include_stable_device_id(self):
+        acc = account()
+        h1 = dumate_daily._headers(acc, base_url="https://console.bce.baidu.com", post=False)
+        h2 = dumate_daily._headers(acc, base_url="https://console.bce.baidu.com", post=True)
+        self.assertTrue(h1["X-Dumate-Device-Id"].startswith("1|windows."))
+        self.assertEqual(h1["X-Dumate-Device-Id"], h2["X-Dumate-Device-Id"])
+        self.assertNotIn("session-secret", h1["X-Dumate-Device-Id"])
 
     def test_business_error_stays_business_error(self):
         factory = SessionFactory(
