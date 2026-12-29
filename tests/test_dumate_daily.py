@@ -491,7 +491,9 @@ class DuMateDailyTests(unittest.TestCase):
             self.assertEqual(dumate_daily.APP_VERSION, headers["dumate-version"])
             self.assertEqual("desktop", headers["X-Dumate-Client-Type"])
             self.assertEqual(dumate_daily.DUMATE_CHANNEL, headers["X-Dumate-Channel"])
-            self.assertIn("DuMate/" + dumate_daily.APP_VERSION, headers["User-Agent"])
+            self.assertIn("qianfan-desktop-app/" + dumate_daily.APP_VERSION, headers["User-Agent"])
+            self.assertEqual("XMLHttpRequest", headers["X-Requested-With"])
+            self.assertTrue(headers["X-Dumate-Device-Id"].startswith("1|windows."))
 
     def test_parse_latest_app_version_from_changelog_html(self):
         html = (

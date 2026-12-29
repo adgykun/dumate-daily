@@ -59,16 +59,16 @@ LOTTERY_MAX_DRAWS = 50
 
 REQUEST_TIMEOUT = 20
 
-# DuMate 客户端版本会做强制校验：活动接口对旧版本直接返回
-# 「您当前版本无法参加此活动，请更新成最新版本」（2026-12-19 起，
-# v1.0.82 被拒）。服务端真正读取的是 dumate-version 请求头（不是 UA），
-# 客户端每次升级都可能再次触发，届时把 DUMATE_APP_VERSION 改成
-# 新版本号即可，无需改代码。
-# 官方版本动态：https://cloud.baidu.com/doc/Dumate/s/cmmu7shvw
-DEFAULT_APP_VERSION = "1.0.105"
+# 2026-12-30 实测定案：签到写接口按「整套桌面客户端形状」判定，返回
+# code=410105「您当前版本无法参加此活动，请更新成最新版本」并不只是版本号问题。
+# 全套通过的组合（scripts/probe_checkin.py 实测 GET code=0 → POST code=0）：
+#   User-Agent: ... qianfan-desktop-app/1.0.100 Chrome/150.0.7871.114 Electron/43.1.1 ...
+#   dumate-version: 1.0.100, X-Dumate-Client-Type: desktop, X-Requested-With: XMLHttpRequest,
+#   csrftoken, X-Dumate-Device-Id, Referer: <base>/app
+# 旧 DuMate/<version> UA + 抬版本号（1.0.105~1.0.112）全部被拒。
+DEFAULT_APP_VERSION = "1.0.100"
 APP_VERSION_ENV = "DUMATE_APP_VERSION"
-# 运行时生效的客户端版本：初始为锁定值或默认值，main() 会尝试用官方更新页
-# 解析出的最新版本覆盖它（见 resolve_app_version / _apply_app_version）。
+# 运行时生效的客户端版本：初始为锁定值或默认值，main() 会调用 resolve_app_version。
 APP_VERSION = str(
     (os.environ.get(APP_VERSION_ENV, "") or "").strip() or DEFAULT_APP_VERSION
 )
@@ -78,7 +78,7 @@ def build_user_agent(version: str) -> str:
     return (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "DuMate/%s Chrome/150.0.7871.114 Electron/43.1.1 Safari/537.36" % version
+        "qianfan-desktop-app/%s Chrome/150.0.7871.114 Electron/43.1.1 Safari/537.36" % version
     )
 
 
@@ -128,7 +128,9 @@ def resolve_app_version(env: Optional[Mapping[str, str]] = None) -> str:
     pinned = str(values.get(APP_VERSION_ENV, "") or "").strip()
     if pinned:
         return pinned
-    if str(values.get(APP_AUTO_VERSION_ENV, "") or "").strip().lower() in ("0", "false", "no"):
+    # 默认不跟随官方更新页：更新页版本号（1.0.105）与签到门禁所需客户端形状脱节，
+    # 实测 1.0.100 + qianfan-desktop-app UA 才能过；仅显式设 DUMATE_APP_AUTO_VERSION=1 才抓取。
+    if str(values.get(APP_AUTO_VERSION_ENV, "") or "").strip().lower() not in ("1", "true", "yes"):
         return DEFAULT_APP_VERSION
     url = str(values.get(APP_CHANGELOG_URL_ENV, "") or "").strip() or DEFAULT_APP_CHANGELOG_URL
     try:
@@ -720,33 +722,31 @@ def _headers(
     base_url: str,
     post: bool,
 ) -> dict[str, str]:
+    csrf = str(account.get("csrf", "") or "")
     headers = {
-        "Accept": "application/json",
-        "Accept-Language": "zh-CN",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9",
         "User-Agent": build_user_agent(APP_VERSION),
-        # 服务端按这组头识别客户端并做版本校验；缺了 dumate-version 会被
-        # 「您当前版本无法参加此活动，请更新成最新版本」直接拒绝。
+        # 服务端按整套桌面客户端形状判定（2026-12-30 实测），单改版本号无效：
+        # qianfan-desktop-app/<version> UA + dumate-version + client-type + XHR
+        # + csrftoken + X-Dumate-Device-Id + Referer <base>/app。
         "dumate-version": APP_VERSION,
         "X-Dumate-Client-Type": "desktop",
         "X-Dumate-Device-Id": _device_id(account),
         "X-Dumate-Channel": DUMATE_CHANNEL,
-        "Referer": base_url + "/",
+        "Origin": base_url,
+        "Referer": base_url + "/app",
         "Cookie": str(account["cookie_header"]),
+        "X-Requested-With": "XMLHttpRequest",
     }
+    if csrf:
+        headers["csrftoken"] = csrf
     if post:
-        csrf = str(account.get("csrf", "") or "")
         if not csrf:
             raise ConfigError(
                 "cookie is missing bce-user-info, required as the csrftoken"
             )
-        headers.update(
-            {
-                "Content-Type": "application/json",
-                "X-Requested-With": "XMLHttpRequest",
-                "Origin": base_url,
-                "csrftoken": csrf,
-            }
-        )
+        headers["Content-Type"] = "application/json"
     return headers
 
 
