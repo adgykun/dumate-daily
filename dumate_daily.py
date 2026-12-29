@@ -883,10 +883,6 @@ def check_account(
             if isinstance(item, CookieValue):
                 secrets.extend([item.value, item.name + "=" + item.value])
 
-    names = sorted({str(item.name) for item in cookies if isinstance(item, CookieValue)})
-    if names:
-        print("cookie_names=" + ",".join(names), flush=True)
-
     if mode == "claim" and not str(account.get("csrf", "") or ""):
         return finish(_result(
             account,
