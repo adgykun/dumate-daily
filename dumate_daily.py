@@ -94,7 +94,7 @@ APP_CHANGELOG_URL_ENV = "DUMATE_APP_CHANGELOG_URL"
 DEFAULT_APP_CHANGELOG_URL = "https://cloud.baidu.com/doc/Dumate/s/cmmu7shvw"
 APP_AUTO_VERSION_ENV = "DUMATE_APP_AUTO_VERSION"
 # 服务端版本门槛偶尔领先官方更新页；遇到 VERSION_TOO_OLD 时自动向上探测 N 个小版本
-MAX_VERSION_BUMPS = 6
+MAX_VERSION_BUMPS = 2
 
 
 def _version_tuple(text: str) -> tuple[int, int, int]:
