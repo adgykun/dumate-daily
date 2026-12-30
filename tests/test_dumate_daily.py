@@ -119,6 +119,10 @@ def account():
 
 class DuMateDailyTests(unittest.TestCase):
     def tearDown(self):
+        dumate_daily.ACTIVE_APP = "qianfan-desktop-app"
+        dumate_daily.BASE_URL_OVERRIDE = ""
+        dumate_daily.REFERER_PATH = "/app"
+        dumate_daily.ACTIVE_PROFILE = {}
         dumate_daily._apply_app_version(dumate_daily.DEFAULT_APP_VERSION)
 
     def test_parse_cookie_and_csrf(self):
@@ -401,6 +405,7 @@ class DuMateDailyTests(unittest.TestCase):
             account(),
             base_url="https://example.test",
             session_factory=factory,
+            _autodetected=True,
         )
         self.assertEqual("VERSION_TOO_OLD", result["result"])
         self.assertFalse(result["ok"])
@@ -513,6 +518,66 @@ class DuMateDailyTests(unittest.TestCase):
             {"DUMATE_APP_CHANGELOG_URL": "https://127.0.0.1:9/unreachable"}
         )
         self.assertEqual(dumate_daily.DEFAULT_APP_VERSION, version)
+
+    def test_autodetect_profile_applies_and_saves(self):
+        gate = FakeResponse(
+            {
+                "code": 410105,
+                "success": False,
+                "message": "您当前版本无法参加此活动，请更新成最新版本",
+            }
+        )
+        ok = api({"hasIssued": False, "totalPoints": "100"})
+        session = FakeSession([gate, ok])
+        factory = lambda: session
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / ".dumate-profile.json"
+            orig = dumate_daily.PROFILE_PATH
+            dumate_daily.PROFILE_PATH = path
+            try:
+                profile = dumate_daily.autodetect_profile(account(), session_factory=factory)
+                saved = path.read_text(encoding="utf-8")
+            finally:
+                dumate_daily.PROFILE_PATH = orig
+        self.assertIsNotNone(profile)
+        self.assertEqual(
+            (profile["base_url"], profile["app"], profile["version"]),
+            dumate_daily.PROFILE_CANDIDATES[1],
+        )
+        self.assertEqual(profile["version"], dumate_daily.APP_VERSION)
+        self.assertEqual(profile["base_url"], dumate_daily.resolve_base_url({}))
+        self.assertIn(profile["version"], saved)
+
+    def test_check_account_autodetects_after_410105(self):
+        gate = FakeResponse(
+            {
+                "code": 410105,
+                "success": False,
+                "message": "您当前版本无法参加此活动，请更新成最新版本",
+            }
+        )
+        factory = SessionFactory(
+            [
+                [gate] * (dumate_daily.MAX_VERSION_BUMPS + 1),
+                [api({"hasIssued": False, "totalPoints": "100"})],
+                [bonus(True, 100), quota(100, 20), bonus(True, 100)],
+            ]
+        )
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / ".dumate-profile.json"
+            orig = dumate_daily.PROFILE_PATH
+            dumate_daily.PROFILE_PATH = path
+            try:
+                result = dumate_daily.check_account(
+                    account(),
+                    base_url="https://example.test",
+                    session_factory=factory,
+                )
+                self.assertTrue(path.is_file())
+            finally:
+                dumate_daily.PROFILE_PATH = orig
+        self.assertTrue(result["ok"])
+        self.assertEqual("ALREADY_CLAIMED", result["result"])
 
     def test_multi_account_isolation_and_summary(self):
         accounts = dumate_daily.load_accounts(

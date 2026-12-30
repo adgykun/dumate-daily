@@ -26,6 +26,7 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import quote_plus
 
@@ -67,6 +68,7 @@ REQUEST_TIMEOUT = 20
 #   csrftoken, X-Dumate-Device-Id, Referer: <base>/app
 # 旧 DuMate/<version> UA + 抬版本号（1.0.105~1.0.112）全部被拒。
 DEFAULT_APP_VERSION = "1.0.100"
+ACTIVE_APP = "qianfan-desktop-app"
 APP_VERSION_ENV = "DUMATE_APP_VERSION"
 # 运行时生效的客户端版本：初始为锁定值或默认值，main() 会调用 resolve_app_version。
 APP_VERSION = str(
@@ -74,11 +76,12 @@ APP_VERSION = str(
 )
 
 
-def build_user_agent(version: str) -> str:
+def build_user_agent(version: str, app: Optional[str] = None) -> str:
     return (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "qianfan-desktop-app/%s Chrome/150.0.7871.114 Electron/43.1.1 Safari/537.36" % version
+        "%s/%s Chrome/150.0.7871.114 Electron/43.1.1 Safari/537.36"
+        % (app or ACTIVE_APP, version)
     )
 
 
@@ -95,6 +98,23 @@ DEFAULT_APP_CHANGELOG_URL = "https://cloud.baidu.com/doc/Dumate/s/cmmu7shvw"
 APP_AUTO_VERSION_ENV = "DUMATE_APP_AUTO_VERSION"
 # 服务端版本门槛偶尔领先官方更新页；遇到 VERSION_TOO_OLD 时自动向上探测 N 个小版本
 MAX_VERSION_BUMPS = 2
+
+# 410105 自愈：候选「域 × 客户端形状 × 版本」矩阵（与 scripts/probe_checkin.py 共用）
+# 第一项为 2026-12-30 实测通过组合；其余为官方发版后的常见组合。
+PROFILE_CANDIDATES: tuple[tuple[str, str, str], ...] = (
+    ("https://console.bce.baidu.com", "qianfan-desktop-app", "1.0.100"),
+    ("https://console.bce.baidu.com", "qianfan-desktop-app", "1.0.105"),
+    ("https://console.bce.baidu.com", "qianfan-desktop-app", "1.0.106"),
+    ("https://console.bce.baidu.com", "qianfan-desktop-app", "1.0.107"),
+    ("https://console.bce.baidu.com", "DuMate", "1.0.105"),
+    ("https://dumate.baidu.com", "qianfan-desktop-app", "1.0.105"),
+    ("https://www.dumate.cn", "qianfan-desktop-app", "1.0.105"),
+)
+PROFILE_PATH = Path(__file__).resolve().parent / ".dumate-profile.json"
+# 运行时生效的客户端形状，_apply_profile 会更新它们
+ACTIVE_PROFILE: dict[str, str] = {}
+BASE_URL_OVERRIDE = ""
+REFERER_PATH = "/app"
 
 
 def _version_tuple(text: str) -> tuple[int, int, int]:
@@ -375,6 +395,8 @@ def _normalize_base_url(base_url: str) -> str:
 
 def resolve_base_url(env: Optional[Mapping[str, str]] = None) -> str:
     values = os.environ if env is None else env
+    if BASE_URL_OVERRIDE:
+        return _normalize_base_url(BASE_URL_OVERRIDE)
     return _normalize_base_url(values.get(BASE_URL_ENV, DEFAULT_BASE_URL))
 
 
@@ -716,26 +738,75 @@ def _device_id(account: Mapping[str, Any]) -> str:
     return "1|windows." + hmac.new(guid.encode(), b"qianfan", hashlib.sha256).hexdigest()
 
 
-def _headers(
+def _apply_profile(profile: Mapping[str, str]) -> None:
+    """把已验证可用的客户端形状应用到当前进程。"""
+    global ACTIVE_PROFILE, ACTIVE_APP, BASE_URL_OVERRIDE, REFERER_PATH
+    ACTIVE_PROFILE = dict(profile)
+    ACTIVE_APP = str(profile.get("app") or ACTIVE_APP)
+    BASE_URL_OVERRIDE = str(profile.get("base_url") or "")
+    REFERER_PATH = str(profile.get("referer_path") or "/app")
+    _apply_app_version(str(profile.get("version") or DEFAULT_APP_VERSION))
+
+
+def _save_profile(profile: Mapping[str, str]) -> None:
+    """把自愈得到的可用组合持久化到仓库，供后续运行直接复用。"""
+    try:
+        PROFILE_PATH.write_text(
+            json.dumps(dict(profile), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        print("save profile failed: %s" % exc, file=sys.stderr, flush=True)
+
+
+def _load_profile() -> Optional[dict[str, str]]:
+    """读取上次自愈写回的客户端形状；没有则沿用代码默认值。"""
+    try:
+        if not PROFILE_PATH.is_file():
+            return None
+        data = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        base = str(data.get("base_url") or "")
+        app = str(data.get("app") or "")
+        version = str(data.get("version") or "")
+        if not (base.startswith(("https://", "http://")) and app and re.match(r"^\d+\.\d+\.\d+$", version)):
+            return None
+        profile = {
+            "base_url": base,
+            "app": app,
+            "version": version,
+            "referer_path": str(data.get("referer_path") or "/app"),
+        }
+        _apply_profile(profile)
+        return profile
+    except (OSError, ValueError):
+        return None
+
+
+def headers_for_profile(
+    profile: Mapping[str, str],
     account: Mapping[str, Any],
     *,
-    base_url: str,
-    post: bool,
+    base_url: str = "",
+    post: bool = False,
 ) -> dict[str, str]:
+    """按指定客户端形状构造完整桌面头（日常签到与手动探针共用）。"""
+    version = str(profile.get("version") or APP_VERSION)
+    app = str(profile.get("app") or ACTIVE_APP)
+    base = base_url or str(profile.get("base_url") or resolve_base_url())
+    referer_path = str(profile.get("referer_path") or "/app")
     csrf = str(account.get("csrf", "") or "")
     headers = {
         "Accept": "application/json, text/plain, */*",
         "Accept-Language": "zh-CN,zh;q=0.9",
-        "User-Agent": build_user_agent(APP_VERSION),
-        # 服务端按整套桌面客户端形状判定（2026-12-30 实测），单改版本号无效：
-        # qianfan-desktop-app/<version> UA + dumate-version + client-type + XHR
-        # + csrftoken + X-Dumate-Device-Id + Referer <base>/app。
-        "dumate-version": APP_VERSION,
+        "User-Agent": build_user_agent(version, app),
+        "dumate-version": version,
         "X-Dumate-Client-Type": "desktop",
         "X-Dumate-Device-Id": _device_id(account),
         "X-Dumate-Channel": DUMATE_CHANNEL,
-        "Origin": base_url,
-        "Referer": base_url + "/app",
+        "Origin": base,
+        "Referer": base + referer_path,
         "Cookie": str(account["cookie_header"]),
         "X-Requested-With": "XMLHttpRequest",
     }
@@ -748,6 +819,69 @@ def _headers(
             )
         headers["Content-Type"] = "application/json"
     return headers
+
+
+def autodetect_profile(
+    account: Optional[Mapping[str, Any]] = None,
+    secrets: Optional[Sequence[str]] = None,
+    session_factory: Callable[[], requests.Session] = make_session,
+) -> Optional[dict[str, str]]:
+    """410105 自愈：按候选矩阵只读探测，命中可用组合后应用并写回仓库。"""
+    if account is None:
+        account = load_accounts()[0]
+    secrets = secrets or _account_secrets(account)
+    session = session_factory()
+    try:
+        for base, app, version in PROFILE_CANDIDATES:
+            profile = {
+                "base_url": base,
+                "app": app,
+                "version": version,
+                "referer_path": "/app",
+            }
+            headers = headers_for_profile(profile, account, base_url=base, post=False)
+            try:
+                response = session.get(
+                    base + LOGIN_BONUS_INFO_PATH,
+                    headers=headers,
+                    timeout=REQUEST_TIMEOUT,
+                    allow_redirects=False,
+                )
+                payload = response.json()
+            except Exception:
+                continue
+            if not isinstance(payload, Mapping):
+                continue
+            if payload.get("success") is False or str(payload.get("code")) not in ("0", "None"):
+                continue
+            _apply_profile(profile)
+            _save_profile(profile)
+            print(
+                "auto-detected Dumate profile: %s | %s | %s" % (base, app, version),
+                file=sys.stderr,
+                flush=True,
+            )
+            return profile
+    finally:
+        close = getattr(session, "close", None)
+        if callable(close):
+            close()
+    return None
+
+
+def _headers(
+    account: Mapping[str, Any],
+    *,
+    base_url: str,
+    post: bool,
+) -> dict[str, str]:
+    profile = {
+        "base_url": base_url,
+        "app": ACTIVE_APP,
+        "version": APP_VERSION,
+        "referer_path": REFERER_PATH,
+    }
+    return headers_for_profile(profile, account, base_url=base_url, post=post)
 
 
 def _touch_user_info(
@@ -856,6 +990,7 @@ def check_account(
     mode: str = "claim",
     base_url: Optional[str] = None,
     session_factory: Callable[[], requests.Session] = make_session,
+    _autodetected: bool = False,
 ) -> dict[str, Any]:
     """Process one account without leaking its credentials."""
     session = None
@@ -1004,6 +1139,16 @@ def check_account(
             quota_error=quota_error,
         ))
     except APIError as exc:
+        if exc.result == "VERSION_TOO_OLD" and not _autodetected:
+            profile = autodetect_profile(account, secrets, session_factory=session_factory)
+            if profile:
+                return check_account(
+                    account,
+                    mode=mode,
+                    base_url=base_url,
+                    session_factory=session_factory,
+                    _autodetected=True,
+                )
         return finish(_result(
             account,
             exc.result,
@@ -1490,8 +1635,9 @@ def main(
 ) -> int:
     args = build_parser().parse_args(argv)
     mode = "query" if args.query or args.action == "status" else "claim"
-    # 签到前跟随官方更新页对齐客户端版本（锁定版本或抓取失败时自动回退）。
-    _apply_app_version(resolve_app_version(env))
+    # 优先使用自愈写回的客户端形状；没有时才按默认版本或官方更新页对齐。
+    if not _load_profile():
+        _apply_app_version(resolve_app_version(env))
     try:
         accounts = load_accounts(env)
         base_url = resolve_base_url(env)
