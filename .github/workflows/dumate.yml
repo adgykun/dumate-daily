@@ -340,3 +340,11 @@ jobs:
           curl -fsSL -H "Accept: application/vnd.github+json" -H "Authorization: Bearer ${{ secrets.CREDITS_DASHBOARD_TOKEN }}" https://api.github.com/repos/adgykun/credits-dashboard/contents/report_credits.py | python3 -c "import sys,json,base64;open('/tmp/report_credits.py','wb').write(base64.b64decode(json.load(sys.stdin)['content']))"
           python3 -c "import requests" 2>/dev/null || python3 -m pip install -q requests
           python3 /tmp/report_credits.py --platform dumate-daily
+
+      - name: Ping Healthchecks (success)
+        if: success()
+        run: curl -fsS -m 10 https://hc-ping.com/2bb2cade-fc78-44e6-b776-0a0872245d61 > /dev/null || true
+
+      - name: Ping Healthchecks (failure)
+        if: failure()
+        run: curl -fsS -m 10 https://hc-ping.com/2bb2cade-fc78-44e6-b776-0a0872245d61/fail > /dev/null || true
