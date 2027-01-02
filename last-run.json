@@ -1,8 +1,8 @@
 {
-  "last_run_utc": "2027-01-02T05:13:33Z",
-  "last_run_bj": "2027-01-02 13:13:33",
-  "run_id": "53252704484",
-  "event": "workflow_dispatch",
+  "last_run_utc": "2027-01-02T06:27:23Z",
+  "last_run_bj": "2027-01-02 14:27:23",
+  "run_id": "53260075268",
+  "event": "schedule",
   "source": "dumate-report.json",
   "source_type": "list",
   "success": 1,
